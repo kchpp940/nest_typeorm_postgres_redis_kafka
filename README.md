@@ -14,6 +14,23 @@ API RESTful para gerenciamento de produtos desenvolvida com **NestJS**. O projet
 - **Apache Kafka** (Mensageria/Eventos)
 - **Docker** & **Docker Compose**
 - **Swagger** (Documentação da API)
+- **Throttler** (Rate Limiting por IP)
+
+## 🛡️ Segurança e Resiliência
+
+### Rate Limiting (Limitação de Requisições)
+Para proteger a API contra abusos e ataques de negação de serviço (DoS), foi implementado o **Rate Limiting** utilizando a biblioteca `@nestjs/throttler`. O controle é feito **por IP** do cliente.
+
+- **Limite Global:** Máximo de **10 requisições** a cada 1 minuto (60s).
+- **Limite Específico (Criação de Produtos):** Máximo de **3 criações** (`POST /products`) a cada 1 minuto. Isso protege o banco de dados e o broker de mensagens contra SPAM.
+
+Caso o limite seja excedido, a API retorna:
+```json
+{
+  "statusCode": 429,
+  "message": "ThrottlerException: Too Many Requests"
+}
+```
 
 ## 📋 Pré-requisitos
 
