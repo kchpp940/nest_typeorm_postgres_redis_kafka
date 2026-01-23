@@ -1,8 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
 import { RedisModule } from './redis/redis.module';
 import { ProductsModule } from './products/products.module';
 import { Product } from './products/entities/product.entity';
@@ -29,7 +27,7 @@ import { HealthModule } from './health/health.module';
     ProductsModule,
     HealthModule,
   ],
-  controllers: [AppController],
-  providers: [AppService],
+  controllers: [],
+  providers: [],
 })
-export class AppModule { }
+export class AppModule {}
