@@ -17,12 +17,7 @@ export class Product {
   @Column()
   description: string;
 
-  @Column('decimal', {
-    transformer: {
-      to: (value: number) => value,
-      from: (value: string) => parseFloat(value),
-    },
-  })
+  @Column('decimal')
   price: number;
 
   @Column('int')

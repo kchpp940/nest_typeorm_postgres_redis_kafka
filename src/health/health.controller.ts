@@ -23,11 +23,10 @@ class RedisHealthIndicator extends HealthIndicator {
       await this.redis.ping();
       return this.getStatus(key, true);
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : 'Unknown error';
+      const err = error as Error;
       throw new HealthCheckError(
         'Redis check failed',
-        this.getStatus(key, false, { message: errorMessage }),
+        this.getStatus(key, false, { message: err.message }),
       );
     }
   }
