@@ -111,11 +111,129 @@ npm run test
 
 ## 📡 Endpoints Principais
 
-- `POST /products`: Cria um novo produto (Salva no DB, Cache e emite evento Kafka).
-- `GET /products`: Lista produtos (Busca do Cache ou DB).
-- `GET /products/:id`: Detalhes de um produto.
-- `PATCH /products/:id`: Atualiza um produto.
-- `DELETE /products/:id`: Remove um produto.
+### `POST /products`
+Cria um novo produto (Salva no DB, Cache e emite evento Kafka).
+
+**Request Body:**
+```json
+{
+  "name": "Product Name",
+  "description": "Product Description",
+  "price": 99.99,
+  "stock": 100
+}
+```
+
+---
+
+### `GET /products`
+Lista produtos com suporte a busca combinada, paginação por cursor e ordenação.
+Busca do Cache primeiro, depois do DB. Resultados são cacheados por 1 hora.
+
+**Query Parameters (todos opcionais):**
+
+| Parâmetro | Tipo | Descrição |
+|-----------|------|-----------|
+| `keyword` | string | Busca por nome ou descrição (case-insensitive, partial match) |
+| `minPrice` | number | Preço mínimo |
+| `maxPrice` | number | Preço máximo |
+| `minStock` | number | Estoque mínimo |
+| `maxStock` | number | Estoque máximo |
+| `sortOrder` | string | Ordem de criação: `ASC` ou `DESC` (padrão: `DESC`) |
+| `cursor` | string | Cursor para paginação (obtido da resposta anterior) |
+| `limit` | number | Itens por página (padrão: 20, máximo: 100) |
+
+**Response Body (`PaginatedResult<Product>`):**
+```json
+{
+  "items": [
+    {
+      "id": "uuid",
+      "name": "Product Name",
+      "description": "Product Description",
+      "price": 99.99,
+      "stock": 100,
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z"
+    }
+  ],
+  "nextCursor": "base64-encoded-cursor",
+  "hasMore": true
+}
+```
+
+**Campos da resposta:**
+- `items`: Array de produtos
+- `nextCursor`: Cursor para a próxima página (null se não houver mais itens)
+- `hasMore`: Indica se há mais itens para buscar
+
+**Exemplos:**
+```bash
+# Busca básica
+GET /products
+
+# Busca por palavra-chave
+GET /products?keyword=laptop
+
+# Filtro de preço
+GET /products?minPrice=100&maxPrice=1000
+
+# Filtro de estoque
+GET /products?minStock=10
+
+# Ordenação ASC
+GET /products?sortOrder=ASC
+
+# Paginação (primeira página)
+GET /products?limit=20
+
+# Paginação (próxima página, usando cursor da resposta anterior)
+GET /products?cursor=eyJjcmVhdGVkQXQiOiI...&limit=20
+
+# Combinação de todos os parâmetros
+GET /products?keyword=phone&minPrice=200&maxPrice=800&minStock=5&sortOrder=DESC&limit=10
+```
+
+**Cache:**
+- Chaves de cache são geradas incluindo todos os parâmetros de busca
+- Diferentes condições de filtro geram chaves diferentes (não há poluição de cache)
+- Cache invalidado automaticamente ao criar/atualizar/remover produtos
+
+---
+
+### `GET /products/:id`
+Detalhes de um produto.
+
+**Response:**
+```json
+{
+  "id": "uuid",
+  "name": "Product Name",
+  "description": "Product Description",
+  "price": 99.99,
+  "stock": 100,
+  "createdAt": "2024-01-01T00:00:00.000Z",
+  "updatedAt": "2024-01-01T00:00:00.000Z"
+}
+```
+
+---
+
+### `PATCH /products/:id`
+Atualiza um produto (atualiza DB, Cache e emite evento Kafka).
+
+**Request Body:**
+```json
+{
+  "name": "Updated Name",
+  "price": 89.99
+}
+```
+
+---
+
+### `DELETE /products/:id`
+Remove um produto (remove do DB, invalida Cache e emite evento Kafka).
 
 ## 🐳 Docker (Opcional - Aplicação completa)
 

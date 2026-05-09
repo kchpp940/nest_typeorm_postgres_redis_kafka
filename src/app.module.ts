@@ -11,10 +11,11 @@ import { HealthModule } from './health/health.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    // Rate Limiting: Max 10 requests per 60 seconds per IP
     ThrottlerModule.forRoot([
       {
-        ttl: 60000,
-        limit: 10,
+        ttl: 60000, // por minuto
+        limit: 10, // limite de requisicoes GLOBAL por IP de origem
       },
     ]),
     TypeOrmModule.forRootAsync({
@@ -27,7 +28,7 @@ import { HealthModule } from './health/health.module';
         password: configService.get<string>('DB_PASSWORD'),
         database: configService.get<string>('DB_DATABASE'),
         entities: [Product],
-        synchronize: true,
+        synchronize: true, // Use apenas em desenvolvimento
       }),
       inject: [ConfigService],
     }),
