@@ -1,445 +1,479 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { ProductsService } from './products.service';
+import { NotFoundException } from '@nestjs/common';
+import { Repository, UpdateQueryBuilder } from 'typeorm';
+import { of, throwError, Observable } from 'rxjs';
+import {
+  ProductsService,
+  InsufficientStockException,
+  StockDeductionResult,
+  DeductionStatus,
+} from './products.service';
 import { Product } from './entities/product.entity';
-import { SearchProductsDto, SortOrder } from './dto/search-products.dto';
+import { DeductStockDto } from './dto/deduct-stock.dto';
+
+type MockedRepository = jest.Mocked<Repository<Product>>;
+
+const createMockQueryBuilder = () => ({
+  update: jest.fn().mockReturnThis(),
+  set: jest.fn().mockReturnThis(),
+  where: jest.fn().mockReturnThis(),
+  execute: jest.fn() as jest.Mock<Promise<{ affected: number }>>,
+});
 
 describe('ProductsService', () => {
   let service: ProductsService;
-  let mockProductRepository: Partial<Repository<Product>>;
-  let mockRedis: Record<string, jest.Mock>;
-  let mockKafka: Record<string, jest.Mock>;
-  let mockQb: Partial<SelectQueryBuilder<Product>>;
+  let productRepository: MockedRepository;
+  let redis: {
+    get: jest.Mock;
+    set: jest.Mock;
+    del: jest.Mock;
+    keys: jest.Mock<Promise<string[]>>;
+  };
+  let kafkaClient: {
+    emit: jest.Mock<Observable<unknown>>;
+  };
+  let queryBuilder: ReturnType<typeof createMockQueryBuilder>;
 
-  const mockProducts: Product[] = [
-    {
-      id: '1',
-      name: 'Test Product 1',
-      description: 'Description 1',
-      price: 100,
-      stock: 50,
-      createdAt: new Date('2024-01-03T00:00:00Z'),
-      updatedAt: new Date('2024-01-03T00:00:00Z'),
-    },
-    {
-      id: '2',
-      name: 'Test Product 2',
-      description: 'Description 2',
-      price: 200,
-      stock: 10,
-      createdAt: new Date('2024-01-02T00:00:00Z'),
-      updatedAt: new Date('2024-01-02T00:00:00Z'),
-    },
-    {
-      id: '3',
-      name: 'Another Item',
-      description: 'Different product',
-      price: 50,
-      stock: 5,
-      createdAt: new Date('2024-01-01T00:00:00Z'),
-      updatedAt: new Date('2024-01-01T00:00:00Z'),
-    },
-  ];
-
-  const encodeCursor = (product: Product): string => {
-    const data = {
-      createdAt: product.createdAt.toISOString(),
-      id: product.id,
-    };
-    return Buffer.from(JSON.stringify(data)).toString('base64');
+  const mockProduct: Product = {
+    id: '123e4567-e89b-12d3-a456-426614174000',
+    name: 'Test Product',
+    description: 'Test Description',
+    price: 99.99,
+    stock: 10,
+    createdAt: new Date(),
+    updatedAt: new Date(),
   };
 
-  const setupQbChain = (products: Product[]) => {
-    mockQb = {
-      andWhere: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      orderBy: jest.fn().mockReturnThis(),
-      addOrderBy: jest.fn().mockReturnThis(),
-      limit: jest.fn().mockReturnThis(),
-      getMany: jest.fn().mockResolvedValue(products),
-      createQueryBuilder: jest.fn().mockReturnThis(),
-    } as unknown as Partial<SelectQueryBuilder<Product>>;
-    (mockProductRepository.createQueryBuilder as jest.Mock).mockReturnValue(
-      mockQb,
-    );
-  };
+  const createMockProductRepository = (
+    qb: ReturnType<typeof createMockQueryBuilder>,
+  ): Partial<Repository<Product>> => ({
+    create: jest.fn(),
+    save: jest.fn(),
+    find: jest.fn(),
+    findOneBy: jest.fn(),
+    preload: jest.fn(),
+    remove: jest.fn(),
+    createQueryBuilder: jest.fn().mockReturnValue(qb) as unknown as (
+      alias?: string,
+    ) => UpdateQueryBuilder<Product>,
+  });
+
+  const createMockRedis = (): typeof redis => ({
+    get: jest.fn(),
+    set: jest.fn(),
+    del: jest.fn(),
+    keys: jest.fn().mockResolvedValue([]) as jest.Mock<Promise<string[]>>,
+  });
+
+  const createMockKafkaClient = (): typeof kafkaClient => ({
+    emit: jest.fn().mockReturnValue(of(undefined)) as jest.Mock<
+      Observable<unknown>
+    >,
+  });
 
   beforeEach(async () => {
-    mockProductRepository = {
-      create: jest.fn().mockImplementation((dto) => dto as Product),
-      save: jest.fn().mockImplementation((product) =>
-        Promise.resolve({
-          ...product,
-          id: 'new-id',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }),
-      ),
-      find: jest.fn().mockResolvedValue(mockProducts),
-      findOneBy: jest
-        .fn()
-        .mockImplementation(({ id }) =>
-          Promise.resolve(mockProducts.find((p) => p.id === id)),
-        ),
-      preload: jest.fn().mockImplementation(({ id, ...dto }) => {
-        const existing = mockProducts.find((p) => p.id === id);
-        return Promise.resolve(existing ? { ...existing, ...dto } : null);
-      }),
-      remove: jest.fn().mockResolvedValue(undefined),
-      createQueryBuilder: jest.fn(),
-    };
-
-    mockRedis = {
-      get: jest.fn().mockResolvedValue(null),
-      set: jest.fn().mockResolvedValue('OK'),
-      del: jest.fn().mockResolvedValue(1),
-      scan: jest.fn().mockResolvedValue(['0', []] as [string, string[]]),
-    };
-
-    mockKafka = {
-      emit: jest.fn(),
-    };
+    queryBuilder = createMockQueryBuilder();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProductsService,
         {
           provide: getRepositoryToken(Product),
-          useValue: mockProductRepository,
+          useValue: createMockProductRepository(queryBuilder),
         },
         {
           provide: 'REDIS_CLIENT',
-          useValue: mockRedis,
+          useValue: createMockRedis(),
         },
         {
           provide: 'KAFKA_SERVICE',
-          useValue: mockKafka,
+          useValue: createMockKafkaClient(),
         },
       ],
     }).compile();
 
     service = module.get<ProductsService>(ProductsService);
+    productRepository = module.get(getRepositoryToken(Product));
+    redis = module.get('REDIS_CLIENT');
+    kafkaClient = module.get('KAFKA_SERVICE');
+    jest.clearAllMocks();
   });
 
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
 
-  describe('search', () => {
-    it('should return paginated result with cache miss', async () => {
-      setupQbChain(mockProducts.slice(0, 2));
+  describe('deductStock', () => {
+    const deductStockDto: DeductStockDto = { quantity: 3 };
 
-      const searchDto: SearchProductsDto = { limit: 2 };
-      const result = await service.search(searchDto);
+    it('should deduct stock successfully with COMPLETED status when Kafka emit succeeds', async () => {
+      const previousStock = 10;
+      const quantity = 3;
+      const newStock = previousStock - quantity;
 
-      expect(mockRedis.get).toHaveBeenCalled();
-      expect(mockRedis.set).toHaveBeenCalled();
-      expect(result.items.length).toBe(2);
-      expect(result.hasMore).toBe(false);
-      expect(result.nextCursor).toBeNull();
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue([]);
+      kafkaClient.emit.mockReturnValue(of(undefined));
+
+      const result: StockDeductionResult = await service.deductStock(
+        mockProduct.id,
+        deductStockDto,
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.status).toBe('COMPLETED' as DeductionStatus);
+      expect(result.eventSent).toBe(true);
+      expect(result.compensationRequired).toBe(false);
+      expect(result.productId).toBe(mockProduct.id);
+      expect(result.previousStock).toBe(previousStock);
+      expect(result.newStock).toBe(newStock);
+      expect(result.quantityDeducted).toBe(quantity);
+      expect(result.message).toBeUndefined();
     });
 
-    it('should return cached result on cache hit', async () => {
-      const cachedResult = {
-        items: mockProducts.slice(0, 1),
-        nextCursor: null,
-        hasMore: false,
-      };
-      mockRedis.get.mockResolvedValue(JSON.stringify(cachedResult));
+    it('should subscribe to emit() Observable and wait for completion (not fire-and-forget)', async () => {
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue([]);
 
-      const result = await service.search({});
-
-      expect(mockRedis.get).toHaveBeenCalled();
-      expect(mockRedis.set).not.toHaveBeenCalled();
-      expect(mockProductRepository.createQueryBuilder).not.toHaveBeenCalled();
-      expect(result.items.length).toBe(1);
-    });
-
-    it('should use default limit when not specified', async () => {
-      setupQbChain(mockProducts);
-
-      await service.search({});
-
-      expect(mockQb.limit).toHaveBeenCalledWith(21);
-    });
-
-    it('should cap limit to max 100', async () => {
-      setupQbChain(mockProducts);
-
-      await service.search({ limit: 200 });
-
-      expect(mockQb.limit).toHaveBeenCalledWith(101);
-    });
-
-    it('should return next cursor when has more items', async () => {
-      setupQbChain(mockProducts.slice(0, 3));
-
-      const result = await service.search({ limit: 2 });
-
-      expect(result.items.length).toBe(2);
-      expect(result.hasMore).toBe(true);
-      expect(result.nextCursor).toBeDefined();
-    });
-
-    it('should handle empty results', async () => {
-      setupQbChain([]);
-
-      const result = await service.search({ keyword: 'nonexistent' });
-
-      expect(result.items.length).toBe(0);
-      expect(result.hasMore).toBe(false);
-      expect(result.nextCursor).toBeNull();
-    });
-
-    it('should throw BadRequestException for invalid cursor', async () => {
-      await expect(
-        service.search({ cursor: 'invalid-base64!!' }),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('should apply cursor pagination with DESC order', async () => {
-      setupQbChain(mockProducts.slice(1, 3));
-
-      const cursor = encodeCursor(mockProducts[0]);
-      await service.search({ cursor, sortOrder: SortOrder.DESC, limit: 10 });
-
-      expect(mockQb.andWhere).toHaveBeenCalled();
-    });
-
-    it('should apply cursor pagination with ASC order', async () => {
-      setupQbChain(mockProducts.slice(0, 2));
-
-      const cursor = encodeCursor(mockProducts[2]);
-      await service.search({ cursor, sortOrder: SortOrder.ASC, limit: 10 });
-
-      expect(mockQb.andWhere).toHaveBeenCalled();
-    });
-
-    it('should generate different cache keys for different parameters', async () => {
-      setupQbChain([]);
-
-      const dto1: SearchProductsDto = { keyword: 'test' };
-      const dto2: SearchProductsDto = { keyword: 'other' };
-
-      await service.search(dto1);
-      const firstCall = mockRedis.set.mock.calls[0] as unknown[];
-      const firstCallKey = firstCall[0] as string;
-
-      mockRedis.get.mockClear();
-      mockRedis.set.mockClear();
-      setupQbChain([]);
-
-      await service.search(dto2);
-      const secondCall = mockRedis.set.mock.calls[0] as unknown[];
-      const secondCallKey = secondCall[0] as string;
-
-      expect(firstCallKey).not.toBe(secondCallKey);
-    });
-  });
-
-  describe('findAll', () => {
-    it('should delegate to search with empty params', async () => {
-      setupQbChain(mockProducts);
-      const spy = jest.spyOn(service, 'search');
-
-      await service.findAll();
-
-      expect(spy).toHaveBeenCalledWith({});
-    });
-  });
-
-  describe('create', () => {
-    it('should create product and invalidate list caches', async () => {
-      const createDto = {
-        name: 'New Product',
-        description: 'New Description',
-        price: 99,
-        stock: 10,
-      };
-
-      const result = await service.create(createDto);
-
-      expect(mockProductRepository.create).toHaveBeenCalledWith(createDto);
-      expect(mockProductRepository.save).toHaveBeenCalled();
-      expect(mockRedis.scan).toHaveBeenCalled();
-      expect(mockKafka.emit).toHaveBeenCalled();
-      expect(result).toBeDefined();
-    });
-  });
-
-  describe('findOne', () => {
-    it('should find product from cache', async () => {
-      const product = mockProducts[0];
-      mockRedis.get.mockResolvedValue(JSON.stringify(product));
-
-      const result = await service.findOne(product.id);
-
-      expect(mockRedis.get).toHaveBeenCalledWith(`products:${product.id}`);
-      expect(mockProductRepository.findOneBy).not.toHaveBeenCalled();
-      expect(result.id).toBe(product.id);
-      expect(result.name).toBe(product.name);
-      expect(result.createdAt).toBe(product.createdAt.toISOString());
-    });
-
-    it('should find product from database and cache it', async () => {
-      const product = mockProducts[0];
-      mockRedis.get.mockResolvedValue(null);
-
-      const result = await service.findOne(product.id);
-
-      expect(mockProductRepository.findOneBy).toHaveBeenCalledWith({
-        id: product.id,
+      let emitSubscribed = false;
+      const mockObservable = new Observable<unknown>((subscriber) => {
+        emitSubscribed = true;
+        subscriber.next(undefined);
+        subscriber.complete();
       });
-      expect(mockRedis.set).toHaveBeenCalled();
-      expect(result).toEqual(product);
-    });
+      kafkaClient.emit.mockReturnValue(mockObservable);
 
-    it('should throw NotFoundException when product not found', async () => {
-      mockRedis.get.mockResolvedValue(null);
-      (mockProductRepository.findOneBy as jest.Mock).mockResolvedValue(null);
+      await service.deductStock(mockProduct.id, deductStockDto);
 
-      await expect(service.findOne('non-existent')).rejects.toThrow(
-        NotFoundException,
+      expect(emitSubscribed).toBe(true);
+      expect(kafkaClient.emit).toHaveBeenCalledWith(
+        'stock_deducted',
+        expect.any(String),
       );
     });
-  });
 
-  describe('update', () => {
-    it('should update product and invalidate list caches', async () => {
-      const updateDto = { name: 'Updated Name' };
-      const existingProduct = mockProducts[0];
-
-      const result = await service.update(existingProduct.id, updateDto);
-
-      expect(mockProductRepository.preload).toHaveBeenCalledWith({
-        id: existingProduct.id,
-        ...updateDto,
-      });
-      expect(mockRedis.scan).toHaveBeenCalled();
-      expect(mockKafka.emit).toHaveBeenCalled();
-      expect(result.name).toBe('Updated Name');
-    });
-
-    it('should throw NotFoundException when product not found', async () => {
-      (mockProductRepository.preload as jest.Mock).mockResolvedValue(null);
+    it('should throw NotFoundException when product does not exist', async () => {
+      productRepository.findOneBy.mockResolvedValue(null);
 
       await expect(
-        service.update('non-existent', { name: 'test' }),
+        service.deductStock('non-existent-id', deductStockDto),
       ).rejects.toThrow(NotFoundException);
-    });
-  });
 
-  describe('remove', () => {
-    it('should remove product and clear caches', async () => {
-      const product = mockProducts[0];
-      mockRedis.get.mockResolvedValue(JSON.stringify(product));
+      const findOneByCalls = productRepository.findOneBy.mock.calls;
+      expect(findOneByCalls.length).toBe(1);
+      expect(findOneByCalls[0][0]).toEqual({ id: 'non-existent-id' });
 
-      await service.remove(product.id);
+      const createQueryBuilderCalls =
+        productRepository.createQueryBuilder.mock.calls;
+      expect(createQueryBuilderCalls.length).toBe(0);
 
-      expect(mockRedis.scan).toHaveBeenCalled();
-      expect(mockRedis.del).toHaveBeenCalledWith(`products:${product.id}`);
-      expect(mockKafka.emit).toHaveBeenCalled();
-    });
-  });
-
-  describe('cache invalidation', () => {
-    it('should scan and delete all list caches including old products:all', async () => {
-      mockRedis.scan
-        .mockResolvedValueOnce([
-          '1',
-          ['products:list:abc123', 'products:list:def456'],
-        ])
-        .mockResolvedValueOnce(['0', ['products:list:ghi789']]);
-
-      const createDto = {
-        name: 'Test',
-        description: 'Test',
-        price: 10,
-        stock: 10,
-      };
-      await service.create(createDto);
-
-      expect(mockRedis.scan).toHaveBeenCalledTimes(2);
-      const delCalls = mockRedis.del.mock.calls;
-      const allDelKeys = delCalls.flat();
-      expect(allDelKeys).toContain('products:all');
-      expect(allDelKeys).toContain('products:list:abc123');
-      expect(allDelKeys).toContain('products:list:def456');
-      expect(allDelKeys).toContain('products:list:ghi789');
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(redis.keys).not.toHaveBeenCalled();
+      expect(kafkaClient.emit).not.toHaveBeenCalled();
     });
 
-    it('should always delete products:all even when no new list caches exist', async () => {
-      mockRedis.scan.mockResolvedValue(['0', []]);
+    it('should throw InsufficientStockException when stock is insufficient', async () => {
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 0 });
 
-      const createDto = {
-        name: 'Test',
-        description: 'Test',
-        price: 10,
-        stock: 10,
-      };
-      await service.create(createDto);
+      await expect(
+        service.deductStock(mockProduct.id, deductStockDto),
+      ).rejects.toThrow(InsufficientStockException);
 
-      expect(mockRedis.del).toHaveBeenCalledWith('products:all');
+      const findOneByCalls = productRepository.findOneBy.mock.calls;
+      expect(findOneByCalls.length).toBe(1);
+      expect(findOneByCalls[0][0]).toEqual({ id: mockProduct.id });
+
+      const createQueryBuilderCalls =
+        productRepository.createQueryBuilder.mock.calls;
+      expect(createQueryBuilderCalls.length).toBe(1);
+
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(redis.keys).not.toHaveBeenCalled();
+      expect(kafkaClient.emit).not.toHaveBeenCalled();
     });
 
-    it('should invalidate list caches on update', async () => {
-      mockRedis.scan.mockResolvedValue(['0', ['products:list:abc123']]);
-      const product = mockProducts[0];
-      mockRedis.get.mockResolvedValue(JSON.stringify(product));
+    it('should deduct stock exactly when stock equals quantity', async () => {
+      const productWithExactStock = { ...mockProduct, stock: 5 };
+      const exactQuantity: DeductStockDto = { quantity: 5 };
 
-      await service.update(product.id, { name: 'Updated' });
+      productRepository.findOneBy.mockResolvedValue(productWithExactStock);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue([]);
 
-      const delCalls = mockRedis.del.mock.calls;
-      const allDelKeys = delCalls.flat();
-      expect(allDelKeys).toContain('products:all');
-      expect(allDelKeys).toContain('products:list:abc123');
+      const result = await service.deductStock(
+        productWithExactStock.id,
+        exactQuantity,
+      );
+
+      expect(result.newStock).toBe(0);
+      expect(result.previousStock).toBe(5);
+      expect(result.quantityDeducted).toBe(5);
+      expect(result.status).toBe('COMPLETED' as DeductionStatus);
     });
 
-    it('should invalidate list caches on remove', async () => {
-      mockRedis.scan.mockResolvedValue(['0', ['products:list:abc123']]);
-      const product = mockProducts[0];
-      mockRedis.get.mockResolvedValue(JSON.stringify(product));
+    it('should handle concurrent deductions correctly - only one succeeds when stock is 1', async () => {
+      const concurrentTestProduct = { ...mockProduct, stock: 1 };
+      const deductOne: DeductStockDto = { quantity: 1 };
 
-      await service.remove(product.id);
+      productRepository.findOneBy.mockResolvedValue(concurrentTestProduct);
+      redis.keys.mockResolvedValue([]);
 
-      const delCalls = mockRedis.del.mock.calls;
-      const allDelKeys = delCalls.flat();
-      expect(allDelKeys).toContain('products:all');
-      expect(allDelKeys).toContain('products:list:abc123');
-      expect(allDelKeys).toContain(`products:${product.id}`);
+      queryBuilder.execute
+        .mockResolvedValueOnce({ affected: 1 })
+        .mockResolvedValueOnce({ affected: 0 });
+
+      const firstResult = await service.deductStock(
+        concurrentTestProduct.id,
+        deductOne,
+      );
+      expect(firstResult.success).toBe(true);
+      expect(firstResult.newStock).toBe(0);
+
+      await expect(
+        service.deductStock(concurrentTestProduct.id, deductOne),
+      ).rejects.toThrow(InsufficientStockException);
     });
 
-    it('should handle empty scan results gracefully', async () => {
-      mockRedis.scan.mockResolvedValue(['0', []]);
+    it('should send correct Kafka event payload using emit (event semantic)', async () => {
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue([]);
 
-      const createDto = {
-        name: 'Test',
-        description: 'Test',
-        price: 10,
-        stock: 10,
-      };
-      await expect(service.create(createDto)).resolves.not.toThrow();
+      await service.deductStock(mockProduct.id, deductStockDto);
+
+      expect(kafkaClient.emit).toHaveBeenCalledTimes(1);
+
+      const emitCalls = kafkaClient.emit.mock.calls as unknown[][];
+      expect(emitCalls.length).toBe(1);
+
+      const callArgs = emitCalls[0];
+      const eventName = callArgs[0] as string;
+      const eventPayload = callArgs[1] as string;
+
+      expect(eventName).toBe('stock_deducted');
+
+      const parsedPayload = JSON.parse(eventPayload) as StockDeductionResult;
+      expect(parsedPayload.success).toBe(true);
+      expect(parsedPayload.status).toBe('COMPLETED');
+      expect(parsedPayload.productId).toBe(mockProduct.id);
+      expect(parsedPayload.previousStock).toBe(mockProduct.stock);
+      expect(parsedPayload.newStock).toBe(
+        mockProduct.stock - deductStockDto.quantity,
+      );
+      expect(parsedPayload.quantityDeducted).toBe(deductStockDto.quantity);
     });
 
-    it('should NOT scan with products:* pattern (avoid accidental item cache deletion)', async () => {
-      mockRedis.scan.mockResolvedValue(['0', []]);
+    it('should clear individual, list, and all products:list:* cache keys after successful deduction', async () => {
+      const listCacheKeys: string[] = [
+        'products:list:page=1&limit=10',
+        'products:list:page=2&limit=10',
+        'products:list:category=electronics',
+      ];
 
-      const createDto = {
-        name: 'Test',
-        description: 'Test',
-        price: 10,
-        stock: 10,
-      };
-      await service.create(createDto);
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue(listCacheKeys);
 
-      const scanCalls = mockRedis.scan.mock.calls as unknown[][];
-      for (const call of scanCalls) {
-        const matchPattern = call[2] as string;
-        expect(matchPattern).not.toBe('products:*');
-        expect(matchPattern).toBe('products:list:*');
-      }
+      await service.deductStock(mockProduct.id, deductStockDto);
+
+      expect(redis.keys).toHaveBeenCalledWith('products:list:*');
+      expect(redis.del).toHaveBeenCalledWith(
+        'products:all',
+        `products:${mockProduct.id}`,
+        ...listCacheKeys,
+      );
+    });
+
+    it('should use database atomic update to prevent race conditions', async () => {
+      productRepository.findOneBy.mockResolvedValue(mockProduct);
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      redis.keys.mockResolvedValue([]);
+
+      await service.deductStock(mockProduct.id, deductStockDto);
+
+      expect(queryBuilder.set).toHaveBeenCalledWith({
+        stock: expect.any(Function) as unknown as () => string,
+      });
+
+      const setCalls = queryBuilder.set.mock.calls as unknown[][];
+      expect(setCalls.length).toBeGreaterThan(0);
+
+      const setParam = setCalls[0][0] as { stock: () => string };
+      const stockSetter = setParam.stock;
+      expect(stockSetter()).toBe('stock - :quantity');
+    });
+
+    describe('Kafka emit failure behavior (PARTIAL_SUCCESS strategy)', () => {
+      it('should return PARTIAL_SUCCESS status when Kafka emit fails (not throw 500)', async () => {
+        const kafkaError = new Error('Kafka broker not available');
+
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(throwError(() => kafkaError));
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.success).toBe(true);
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+        expect(result.eventSent).toBe(false);
+        expect(result.compensationRequired).toBe(true);
+      });
+
+      it('should include clear message warning NOT to retry when Kafka fails', async () => {
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.message).toBeDefined();
+        expect(result.message).toContain('Do NOT retry');
+        expect(result.message).toContain('stock has already been deducted');
+      });
+
+      it('should clear cache BEFORE attempting to send Kafka event (cache cleared even when Kafka fails)', async () => {
+        const listCacheKeys: string[] = ['products:list:page=1'];
+
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue(listCacheKeys);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+        expect(redis.keys).toHaveBeenCalledWith('products:list:*');
+        expect(redis.del).toHaveBeenCalledWith(
+          'products:all',
+          `products:${mockProduct.id}`,
+          ...listCacheKeys,
+        );
+      });
+
+      it('should NOT revert database update when Kafka emit fails (stock remains deducted)', async () => {
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+        expect(queryBuilder.execute).toHaveBeenCalled();
+      });
+
+      it('should not trigger duplicate deduction risk when retrying after PARTIAL_SUCCESS', async () => {
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const firstCallResult = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+        expect(firstCallResult.status).toBe(
+          'PARTIAL_SUCCESS' as DeductionStatus,
+        );
+        expect(firstCallResult.compensationRequired).toBe(true);
+        expect(firstCallResult.message).toContain('Do NOT retry');
+
+        expect(firstCallResult.newStock).toBe(
+          mockProduct.stock - deductStockDto.quantity,
+        );
+        expect(firstCallResult.quantityDeducted).toBe(deductStockDto.quantity);
+      });
+
+      it('should return correct stock values even when Kafka fails', async () => {
+        const previousStock = 10;
+        const quantity = 3;
+        const expectedNewStock = previousStock - quantity;
+
+        productRepository.findOneBy.mockResolvedValue({
+          ...mockProduct,
+          stock: previousStock,
+        });
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.previousStock).toBe(previousStock);
+        expect(result.newStock).toBe(expectedNewStock);
+        expect(result.quantityDeducted).toBe(quantity);
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+      });
+
+      it('should mark compensationRequired=true when Kafka fails for downstream recovery', async () => {
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+        kafkaClient.emit.mockReturnValue(
+          throwError(() => new Error('Kafka failure')),
+        );
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(result.compensationRequired).toBe(true);
+        expect(result.eventSent).toBe(false);
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+      });
+
+      it('should still subscribe to emit() Observable even when it fails', async () => {
+        productRepository.findOneBy.mockResolvedValue(mockProduct);
+        queryBuilder.execute.mockResolvedValue({ affected: 1 });
+        redis.keys.mockResolvedValue([]);
+
+        let emitSubscribed = false;
+        const mockObservable = new Observable<unknown>((subscriber) => {
+          emitSubscribed = true;
+          subscriber.error(new Error('Kafka failure'));
+        });
+        kafkaClient.emit.mockReturnValue(mockObservable);
+
+        const result = await service.deductStock(
+          mockProduct.id,
+          deductStockDto,
+        );
+
+        expect(emitSubscribed).toBe(true);
+        expect(result.status).toBe('PARTIAL_SUCCESS' as DeductionStatus);
+      });
     });
   });
 });

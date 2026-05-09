@@ -111,129 +111,73 @@ npm run test
 
 ## 📡 Endpoints Principais
 
-### `POST /products`
-Cria um novo produto (Salva no DB, Cache e emite evento Kafka).
+- `POST /products`: Cria um novo produto (Salva no DB, Cache e emite evento Kafka).
+- `GET /products`: Lista produtos (Busca do Cache ou DB).
+- `GET /products/:id`: Detalhes de um produto.
+- `PATCH /products/:id`: Atualiza um produto.
+- `DELETE /products/:id`: Remove um produto.
+- `POST /products/:id/deduct-stock`: **扣减商品库存**（并发安全，带事件通知）。
 
-**Request Body:**
-```json
-{
-  "name": "Product Name",
-  "description": "Product Description",
-  "price": 99.99,
-  "stock": 100
-}
-```
+### 📦 库存扣减接口 (`POST /products/:id/deduct-stock`)
 
----
+使用数据库原子条件更新保证并发安全，成功后清理缓存并发送 Kafka 事件。
 
-### `GET /products`
-Lista produtos com suporte a busca combinada, paginação por cursor e ordenação.
-Busca do Cache primeiro, depois do DB. Resultados são cacheados por 1 hora.
-
-**Query Parameters (todos opcionais):**
-
-| Parâmetro | Tipo | Descrição |
-|-----------|------|-----------|
-| `keyword` | string | Busca por nome ou descrição (case-insensitive, partial match) |
-| `minPrice` | number | Preço mínimo |
-| `maxPrice` | number | Preço máximo |
-| `minStock` | number | Estoque mínimo |
-| `maxStock` | number | Estoque máximo |
-| `sortOrder` | string | Ordem de criação: `ASC` ou `DESC` (padrão: `DESC`) |
-| `cursor` | string | Cursor para paginação (obtido da resposta anterior) |
-| `limit` | number | Itens por página (padrão: 20, máximo: 100) |
-
-**Response Body (`PaginatedResult<Product>`):**
-```json
-{
-  "items": [
-    {
-      "id": "uuid",
-      "name": "Product Name",
-      "description": "Product Description",
-      "price": 99.99,
-      "stock": 100,
-      "createdAt": "2024-01-01T00:00:00.000Z",
-      "updatedAt": "2024-01-01T00:00:00.000Z"
-    }
-  ],
-  "nextCursor": "base64-encoded-cursor",
-  "hasMore": true
-}
-```
-
-**Campos da resposta:**
-- `items`: Array de produtos
-- `nextCursor`: Cursor para a próxima página (null se não houver mais itens)
-- `hasMore`: Indica se há mais itens para buscar
-
-**Exemplos:**
+**请求示例：**
 ```bash
-# Busca básica
-GET /products
-
-# Busca por palavra-chave
-GET /products?keyword=laptop
-
-# Filtro de preço
-GET /products?minPrice=100&maxPrice=1000
-
-# Filtro de estoque
-GET /products?minStock=10
-
-# Ordenação ASC
-GET /products?sortOrder=ASC
-
-# Paginação (primeira página)
-GET /products?limit=20
-
-# Paginação (próxima página, usando cursor da resposta anterior)
-GET /products?cursor=eyJjcmVhdGVkQXQiOiI...&limit=20
-
-# Combinação de todos os parâmetros
-GET /products?keyword=phone&minPrice=200&maxPrice=800&minStock=5&sortOrder=DESC&limit=10
+curl -X POST "http://localhost:3000/products/123e4567-e89b-12d3-a456-426614174000/deduct-stock" \
+  -H "Content-Type: application/json" \
+  -d '{"quantity": 3}'
 ```
 
-**Cache:**
-- Chaves de cache são geradas incluindo todos os parâmetros de busca
-- Diferentes condições de filtro geram chaves diferentes (não há poluição de cache)
-- Cache invalidado automaticamente ao criar/atualizar/remover produtos
+**请求体说明：**
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `quantity` | number | 是 | 扣减数量，必须是 >= 1 的整数 |
 
----
+**返回状态说明：**
 
-### `GET /products/:id`
-Detalhes de um produto.
+| 状态 | `status` | `eventSent` | `compensationRequired` | 说明 | 可重试？ |
+|------|----------|-------------|------------------------|------|----------|
+| 200 OK | `COMPLETED` | `true` | `false` | 库存扣减成功，事件已发送 | ❌ 不可重试 |
+| 200 OK | `PARTIAL_SUCCESS` | `false` | `true` | 库存扣减成功，但事件发送失败 | ❌ **不可重试** |
+| 400 | - | - | - | 请求参数验证失败 | ✅ 修正参数后重试 |
+| 404 | - | - | - | 商品不存在 | - |
+| 409 | - | - | - | 库存不足 | - |
 
-**Response:**
+**COMPLETED 响应示例：**
 ```json
 {
-  "id": "uuid",
-  "name": "Product Name",
-  "description": "Product Description",
-  "price": 99.99,
-  "stock": 100,
-  "createdAt": "2024-01-01T00:00:00.000Z",
-  "updatedAt": "2024-01-01T00:00:00.000Z"
+  "success": true,
+  "status": "COMPLETED",
+  "productId": "123e4567-e89b-12d3-a456-426614174000",
+  "previousStock": 10,
+  "newStock": 7,
+  "quantityDeducted": 3,
+  "eventSent": true,
+  "compensationRequired": false
 }
 ```
 
----
-
-### `PATCH /products/:id`
-Atualiza um produto (atualiza DB, Cache e emite evento Kafka).
-
-**Request Body:**
+**PARTIAL_SUCCESS 响应示例：**
 ```json
 {
-  "name": "Updated Name",
-  "price": 89.99
+  "success": true,
+  "status": "PARTIAL_SUCCESS",
+  "productId": "123e4567-e89b-12d3-a456-426614174000",
+  "previousStock": 10,
+  "newStock": 7,
+  "quantityDeducted": 3,
+  "eventSent": false,
+  "compensationRequired": true,
+  "message": "Stock deducted successfully but event notification failed. Do NOT retry this operation as stock has already been deducted. Compensation action may be required for downstream systems."
 }
 ```
 
----
-
-### `DELETE /products/:id`
-Remove um produto (remove do DB, invalida Cache e emite evento Kafka).
+**⚠️ 重要提示：**
+1. **两种状态都表示库存已扣减**，绝对不可重试！
+2. `PARTIAL_SUCCESS` 时需要**补偿操作**下游系统（如重新发送事件、手动同步等）
+3. `message` 字段会包含详细的操作说明，可直接展示给用户或记录日志
+4. 服务端会记录完整的补偿日志，包含 `productId`、`quantity`、`previousStock`、`newStock`
 
 ## 🐳 Docker (Opcional - Aplicação completa)
 

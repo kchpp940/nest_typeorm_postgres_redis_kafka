@@ -1,11 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ProductsController } from './products.controller';
-import { ProductsService } from './products.service';
+import { ProductsService, StockDeductionResult } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
-import { SearchProductsDto, SortOrder } from './dto/search-products.dto';
-import { PaginatedResult } from './types/paginated-result.type';
-import { Product } from './entities/product.entity';
+import { DeductStockDto } from './dto/deduct-stock.dto';
 
 const mockProductsService = {
   create: jest.fn(),
@@ -13,7 +11,7 @@ const mockProductsService = {
   findOne: jest.fn(),
   update: jest.fn(),
   remove: jest.fn(),
-  search: jest.fn(),
+  deductStock: jest.fn(),
 };
 
 describe('ProductsController', () => {
@@ -47,7 +45,7 @@ describe('ProductsController', () => {
         stock: 10,
       };
 
-      const expectedResult = { id: '1', ...createProductDto } as Product;
+      const expectedResult = { id: '1', ...createProductDto };
       mockProductsService.create.mockResolvedValue(expectedResult);
 
       const result = await controller.create(createProductDto);
@@ -57,282 +55,21 @@ describe('ProductsController', () => {
     });
   });
 
-  describe('findAll (GET /products)', () => {
-    it('should return paginated result without any query params', async () => {
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: '1',
-            name: 'Product 1',
-            description: 'Desc',
-            price: 10,
-            stock: 10,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: null,
-        hasMore: false,
-      };
+  describe('findAll', () => {
+    it('should return all products', async () => {
+      const expectedResult = [{ id: '1', name: 'Product 1' }];
+      mockProductsService.findAll.mockResolvedValue(expectedResult);
 
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll({});
+      const result = await controller.findAll();
 
       expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({});
-    });
-
-    it('should search with keyword parameter', async () => {
-      const searchDto: SearchProductsDto = { keyword: 'laptop' };
-      const expectedResult: PaginatedResult<Product> = {
-        items: [],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        keyword: 'laptop',
-      });
-    });
-
-    it('should search with price range (minPrice and maxPrice)', async () => {
-      const searchDto: SearchProductsDto = { minPrice: 100, maxPrice: 500 };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: '2',
-            name: 'Mid Range Product',
-            description: 'Desc',
-            price: 250,
-            stock: 5,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        minPrice: 100,
-        maxPrice: 500,
-      });
-    });
-
-    it('should search with stock threshold (minStock and maxStock)', async () => {
-      const searchDto: SearchProductsDto = { minStock: 10, maxStock: 100 };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: '3',
-            name: 'In Stock Product',
-            description: 'Desc',
-            price: 10,
-            stock: 50,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        minStock: 10,
-        maxStock: 100,
-      });
-    });
-
-    it('should search with sortOrder ASC', async () => {
-      const searchDto: SearchProductsDto = { sortOrder: SortOrder.ASC };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: 'oldest',
-            name: 'Oldest Product',
-            description: 'Desc',
-            price: 10,
-            stock: 10,
-            createdAt: new Date('2024-01-01'),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        sortOrder: SortOrder.ASC,
-      });
-    });
-
-    it('should search with sortOrder DESC', async () => {
-      const searchDto: SearchProductsDto = { sortOrder: SortOrder.DESC };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: 'newest',
-            name: 'Newest Product',
-            description: 'Desc',
-            price: 10,
-            stock: 10,
-            createdAt: new Date('2024-12-31'),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        sortOrder: SortOrder.DESC,
-      });
-    });
-
-    it('should search with cursor pagination', async () => {
-      const searchDto: SearchProductsDto = { cursor: 'base64encodedcursor==' };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: 'next-page-1',
-            name: 'Next Page Product',
-            description: 'Desc',
-            price: 10,
-            stock: 10,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: 'next-cursor==',
-        hasMore: true,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        cursor: 'base64encodedcursor==',
-      });
-    });
-
-    it('should search with limit parameter', async () => {
-      const searchDto: SearchProductsDto = { limit: 50 };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith({
-        limit: 50,
-      });
-    });
-
-    it('should search with all parameters combined', async () => {
-      const searchDto: SearchProductsDto = {
-        keyword: 'phone',
-        minPrice: 200,
-        maxPrice: 1000,
-        minStock: 5,
-        maxStock: 50,
-        sortOrder: SortOrder.DESC,
-        cursor: 'some-cursor==',
-        limit: 10,
-      };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [
-          {
-            id: '1',
-            name: 'Smart Phone',
-            description: 'A great phone',
-            price: 500,
-            stock: 20,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          },
-        ],
-        nextCursor: 'next-cursor==',
-        hasMore: true,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.search).toHaveBeenCalledWith(searchDto);
-    });
-
-    it('should return empty result when no matches found', async () => {
-      const searchDto: SearchProductsDto = { keyword: 'nonexistent-item' };
-
-      const expectedResult: PaginatedResult<Product> = {
-        items: [],
-        nextCursor: null,
-        hasMore: false,
-      };
-
-      mockProductsService.search.mockResolvedValue(expectedResult);
-
-      const result = await controller.findAll(searchDto);
-
-      expect(result.items.length).toBe(0);
-      expect(result.hasMore).toBe(false);
-      expect(result.nextCursor).toBeNull();
+      expect(mockProductsService.findAll).toHaveBeenCalled();
     });
   });
 
   describe('findOne', () => {
     it('should return a product', async () => {
-      const expectedResult = {
-        id: '1',
-        name: 'Product 1',
-        description: 'Desc',
-        price: 10,
-        stock: 10,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
+      const expectedResult = { id: '1', name: 'Product 1' };
       mockProductsService.findOne.mockResolvedValue(expectedResult);
 
       const result = await controller.findOne('1');
@@ -345,15 +82,7 @@ describe('ProductsController', () => {
   describe('update', () => {
     it('should update a product', async () => {
       const updateProductDto: UpdateProductDto = { name: 'Updated Name' };
-      const expectedResult = {
-        id: '1',
-        name: 'Updated Name',
-        description: 'Desc',
-        price: 10,
-        stock: 10,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
+      const expectedResult = { id: '1', name: 'Updated Name' };
       mockProductsService.update.mockResolvedValue(expectedResult);
 
       const result = await controller.update('1', updateProductDto);
@@ -374,6 +103,31 @@ describe('ProductsController', () => {
 
       expect(result).toBeUndefined();
       expect(mockProductsService.remove).toHaveBeenCalledWith('1');
+    });
+  });
+
+  describe('deductStock', () => {
+    it('should deduct stock from a product', async () => {
+      const deductStockDto: DeductStockDto = { quantity: 2 };
+      const expectedResult: StockDeductionResult = {
+        success: true,
+        status: 'COMPLETED',
+        productId: '1',
+        previousStock: 10,
+        newStock: 8,
+        quantityDeducted: 2,
+        eventSent: true,
+        compensationRequired: false,
+      };
+      mockProductsService.deductStock.mockResolvedValue(expectedResult);
+
+      const result = await controller.deductStock('1', deductStockDto);
+
+      expect(result).toEqual(expectedResult);
+      expect(mockProductsService.deductStock).toHaveBeenCalledWith(
+        '1',
+        deductStockDto,
+      );
     });
   });
 });

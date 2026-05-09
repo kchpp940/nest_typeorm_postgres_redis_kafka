@@ -6,207 +6,125 @@ import {
   Patch,
   Param,
   Delete,
-  Query,
-  UsePipes,
-  ValidationPipe,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import {
+  ApiTags,
   ApiOperation,
-  ApiOkResponse,
-  ApiCreatedResponse,
-  ApiNoContentResponse,
-  ApiNotFoundResponse,
-  ApiBadRequestResponse,
-  ApiQuery,
+  ApiResponse,
   ApiParam,
   ApiBody,
-  ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
-import { SearchProductsDto, SortOrder } from './dto/search-products.dto';
-import {
-  PaginatedResult,
-  PaginatedProductResult,
-} from './types/paginated-result.type';
-import { Product } from './entities/product.entity';
+import { DeductStockDto } from './dto/deduct-stock.dto';
+import { StockDeductionResult } from './dto/deduct-stock.types';
 
-@ApiTags('Products')
+@ApiTags('products')
 @Controller('products')
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Post()
+  // Limite mais estrito para criação: Apenas 3 por minuto (segurança contra spam)
   @Throttle({ default: { limit: 3, ttl: 60000 } })
-  @ApiOperation({
-    summary: 'Create a new product',
-    description:
-      'Creates a new product in the database, caches it, and emits a Kafka event. Rate limited to 3 requests per minute.',
-  })
-  @ApiBody({ type: CreateProductDto, description: 'Product data to create' })
-  @ApiCreatedResponse({
-    description: 'Product successfully created',
-    type: Product,
-  })
-  @ApiBadRequestResponse({
-    description: 'Invalid input data (validation failed)',
-  })
-  create(@Body() createProductDto: CreateProductDto): Promise<Product> {
+  create(@Body() createProductDto: CreateProductDto) {
     return this.productsService.create(createProductDto);
   }
 
   @Get()
-  @UsePipes(
-    new ValidationPipe({
-      transform: true,
-      transformOptions: { enableImplicitConversion: true },
-    }),
-  )
-  @ApiOperation({
-    summary: 'Search and list products with pagination',
-    description:
-      'Returns a paginated list of products. Supports keyword search, price range, stock threshold, sort order, and cursor-based pagination. Results are cached by query parameters.',
-  })
-  @ApiQuery({
-    name: 'keyword',
-    required: false,
-    description:
-      'Search keyword for product name or description (case-insensitive partial match)',
-    example: 'laptop',
-  })
-  @ApiQuery({
-    name: 'minPrice',
-    required: false,
-    description: 'Minimum price filter (must be >= 0)',
-    example: 100,
-  })
-  @ApiQuery({
-    name: 'maxPrice',
-    required: false,
-    description: 'Maximum price filter (must be >= 0)',
-    example: 1000,
-  })
-  @ApiQuery({
-    name: 'minStock',
-    required: false,
-    description: 'Minimum stock quantity filter (must be >= 0)',
-    example: 10,
-  })
-  @ApiQuery({
-    name: 'maxStock',
-    required: false,
-    description: 'Maximum stock quantity filter (must be >= 0)',
-    example: 100,
-  })
-  @ApiQuery({
-    name: 'sortOrder',
-    required: false,
-    enum: SortOrder,
-    description: 'Sort order by creation date (default: DESC)',
-    example: SortOrder.DESC,
-  })
-  @ApiQuery({
-    name: 'cursor',
-    required: false,
-    description:
-      'Cursor for pagination (base64 encoded, from previous response nextCursor)',
-    example:
-      'eyJjcmVhdGVkQXQiOiIyMDI0LTAxLTE1VDEwOjMwOjAwLjAwMFoiLCJpZCI6IjEyMyJ9',
-  })
-  @ApiQuery({
-    name: 'limit',
-    required: false,
-    description: 'Number of items per page (1-100, default: 20)',
-    example: 20,
-  })
-  @ApiOkResponse({
-    description: 'Successful search with paginated results',
-    type: PaginatedProductResult,
-  })
-  @ApiBadRequestResponse({
-    description:
-      'Invalid query parameters (e.g., limit <= 0, limit > 100, invalid sortOrder, non-numeric price/stock values)',
-  })
-  findAll(
-    @Query() searchDto: SearchProductsDto,
-  ): Promise<PaginatedResult<Product>> {
-    return this.productsService.search(searchDto);
+  findAll() {
+    return this.productsService.findAll();
   }
 
   @Get(':id')
-  @ApiOperation({
-    summary: 'Get product by ID',
-    description:
-      'Returns a single product by its UUID. Checks cache first, then database.',
-  })
-  @ApiParam({
-    name: 'id',
-    description: 'Product UUID',
-    example: '123e4567-e89b-12d3-a456-426614174000',
-  })
-  @ApiOkResponse({
-    description: 'Product found',
-    type: Product,
-  })
-  @ApiNotFoundResponse({
-    description: 'Product with the specified ID not found',
-  })
-  findOne(@Param('id') id: string): Promise<Product> {
+  findOne(@Param('id') id: string) {
     return this.productsService.findOne(id);
   }
 
   @Patch(':id')
-  @ApiOperation({
-    summary: 'Update a product',
-    description:
-      'Updates an existing product by ID. Updates database and cache, emits a Kafka event.',
-  })
-  @ApiParam({
-    name: 'id',
-    description: 'Product UUID',
-    example: '123e4567-e89b-12d3-a456-426614174000',
-  })
-  @ApiBody({
-    type: UpdateProductDto,
-    description: 'Partial product data to update',
-  })
-  @ApiOkResponse({
-    description: 'Product successfully updated',
-    type: Product,
-  })
-  @ApiNotFoundResponse({
-    description: 'Product with the specified ID not found',
-  })
-  @ApiBadRequestResponse({
-    description: 'Invalid input data (validation failed)',
-  })
-  update(
-    @Param('id') id: string,
-    @Body() updateProductDto: UpdateProductDto,
-  ): Promise<Product> {
+  update(@Param('id') id: string, @Body() updateProductDto: UpdateProductDto) {
     return this.productsService.update(id, updateProductDto);
   }
 
   @Delete(':id')
-  @ApiOperation({
-    summary: 'Delete a product',
-    description:
-      'Deletes a product by ID. Removes from database, invalidates cache, and emits a Kafka event.',
-  })
-  @ApiParam({
-    name: 'id',
-    description: 'Product UUID',
-    example: '123e4567-e89b-12d3-a456-426614174000',
-  })
-  @ApiNoContentResponse({
-    description: 'Product successfully deleted',
-  })
-  @ApiNotFoundResponse({
-    description: 'Product with the specified ID not found',
-  })
-  remove(@Param('id') id: string): Promise<void> {
+  remove(@Param('id') id: string) {
     return this.productsService.remove(id);
+  }
+
+  @Post(':id/deduct-stock')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: '扣减商品库存',
+    description: `扣减指定商品的库存。使用数据库原子条件更新保证并发安全。
+
+**返回状态说明：**
+- \`COMPLETED\`: 库存扣减成功，Kafka 事件已发送
+- \`PARTIAL_SUCCESS\`: 库存扣减成功，但 Kafka 事件发送失败
+
+**重要提示：**
+- 两种状态都表示库存已扣减，**不可重试**
+- \`PARTIAL_SUCCESS\` 时 \`compensationRequired=true\`，需要补偿下游系统
+- \`message\` 字段会包含详细的操作说明`,
+  })
+  @ApiParam({ name: 'id', description: '商品 ID', type: 'string' })
+  @ApiBody({
+    type: DeductStockDto,
+    description: '扣减数量，必须是大于等于 1 的整数',
+  })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: `库存扣减完成（COMPLETED 或 PARTIAL_SUCCESS）
+
+**COMPLETED 响应示例：**
+\`\`\`json
+{
+  "success": true,
+  "status": "COMPLETED",
+  "productId": "uuid",
+  "previousStock": 10,
+  "newStock": 7,
+  "quantityDeducted": 3,
+  "eventSent": true,
+  "compensationRequired": false
+}
+\`\`\`
+
+**PARTIAL_SUCCESS 响应示例：**
+\`\`\`json
+{
+  "success": true,
+  "status": "PARTIAL_SUCCESS",
+  "productId": "uuid",
+  "previousStock": 10,
+  "newStock": 7,
+  "quantityDeducted": 3,
+  "eventSent": false,
+  "compensationRequired": true,
+  "message": "Stock deducted successfully but event notification failed. Do NOT retry..."
+}
+\`\`\``,
+    type: Object,
+  })
+  @ApiResponse({
+    status: HttpStatus.NOT_FOUND,
+    description: '商品不存在',
+  })
+  @ApiResponse({
+    status: HttpStatus.CONFLICT,
+    description: '库存不足',
+  })
+  @ApiResponse({
+    status: HttpStatus.BAD_REQUEST,
+    description: '请求参数验证失败（quantity 必须是 >= 1 的整数）',
+  })
+  deductStock(
+    @Param('id') id: string,
+    @Body() deductStockDto: DeductStockDto,
+  ): Promise<StockDeductionResult> {
+    return this.productsService.deductStock(id, deductStockDto);
   }
 }
