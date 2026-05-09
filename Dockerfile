@@ -18,6 +18,8 @@ FROM node:18-alpine as production
 ARG NODE_ENV=production
 ENV NODE_ENV=${NODE_ENV}
 
+RUN apk add --no-cache curl
+
 WORKDIR /usr/src/app
 
 COPY package*.json ./

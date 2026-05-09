@@ -97,27 +97,11 @@ export class ProductsService {
   }
 
   async remove(id: string): Promise<void> {
-    const product = await this.productRepository.findOneBy({ id });
-    if (!product) {
-      throw new NotFoundException(`Product with ID ${id} not found`);
-    }
+    const product = await this.findOne(id); // Garante que existe
+    await this.productRepository.remove(product);
 
-    try {
-      const result = await this.productRepository.delete(id);
-      if (result.affected === 0) {
-        throw new NotFoundException(
-          `Product with ID ${id} was found but could not be deleted`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(
-        `Failed to delete product with ID ${id}: ${(error as Error).message}`,
-      );
-      throw error;
-    }
-
-    await this.redis.del(`products:${id}`);
     await this.redis.del('products:all');
+    await this.redis.del(`products:${id}`);
 
     this.kafkaClient.emit('product_deleted', { id });
   }
