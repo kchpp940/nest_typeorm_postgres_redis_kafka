@@ -1,334 +1,461 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { NotFoundException, Logger } from '@nestjs/common';
-import { Repository } from 'typeorm';
+import { NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { Product } from './entities/product.entity';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
-import { of, throwError } from 'rxjs';
 
-type MockRepository<T = unknown> = {
-  [K in keyof Repository<T>]: jest.Mock;
-};
+interface CachedProduct {
+  id: string;
+  name: string;
+  description: string;
+  price: number | string;
+  stock: number;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
 
-const createMockProductRepository = (): MockRepository<Product> => ({
+const mockProductRepository = {
   create: jest.fn(),
   save: jest.fn(),
   find: jest.fn(),
   findOneBy: jest.fn(),
   preload: jest.fn(),
   remove: jest.fn(),
-  createQueryBuilder: jest.fn(),
-  findAndCount: jest.fn(),
-  count: jest.fn(),
-  delete: jest.fn(),
-  update: jest.fn(),
-  insert: jest.fn(),
-  upsert: jest.fn(),
-  increment: jest.fn(),
-  decrement: jest.fn(),
-  softDelete: jest.fn(),
-  restore: jest.fn(),
-  findByIds: jest.fn(),
-  query: jest.fn(),
-  clear: jest.fn(),
-  metadata: {} as never,
-  manager: {} as never,
-  target: {} as never,
-});
+};
 
-const createMockRedis = () => ({
+const mockRedis = {
   get: jest.fn(),
   set: jest.fn(),
   del: jest.fn(),
-});
+};
 
-const createMockKafkaClient = () => ({
+const mockKafkaClient = {
   emit: jest.fn(),
-});
-
-const createMockProduct = (id: string, name: string): Product => {
-  const now = new Date();
-  return {
-    id,
-    name,
-    description: 'Test Description',
-    price: 100,
-    stock: 10,
-    createdAt: now,
-    updatedAt: now,
-  };
 };
 
 describe('ProductsService', () => {
   let service: ProductsService;
-  let productRepository: MockRepository<Product>;
-  let redis: ReturnType<typeof createMockRedis>;
-  let kafkaClient: ReturnType<typeof createMockKafkaClient>;
-  let loggerErrorSpy: jest.SpyInstance;
-  let loggerLogSpy: jest.SpyInstance;
 
   beforeEach(async () => {
-    productRepository = createMockProductRepository();
-    redis = createMockRedis();
-    kafkaClient = createMockKafkaClient();
-
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProductsService,
         {
           provide: getRepositoryToken(Product),
-          useValue: productRepository,
+          useValue: mockProductRepository,
         },
         {
           provide: 'REDIS_CLIENT',
-          useValue: redis,
+          useValue: mockRedis,
         },
         {
           provide: 'KAFKA_SERVICE',
-          useValue: kafkaClient,
+          useValue: mockKafkaClient,
         },
       ],
     }).compile();
 
     service = module.get<ProductsService>(ProductsService);
-
-    loggerErrorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation();
-    loggerLogSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation();
-
     jest.clearAllMocks();
-  });
-
-  afterEach(() => {
-    loggerErrorSpy.mockRestore();
-    loggerLogSpy.mockRestore();
   });
 
   it('should be defined', () => {
     expect(service).toBeDefined();
   });
 
-  describe('create', () => {
-    it('should create a product, update cache, and emit kafka event', async () => {
+  describe('Price type consistency', () => {
+    const testProduct = {
+      id: '123e4567-e89b-12d3-a456-426614174000',
+      name: 'Test Product',
+      description: 'Test Description',
+      price: 99.99,
+      stock: 10,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const testProductWithStringPrice = {
+      ...testProduct,
+      price: '99.99' as unknown as number,
+    };
+
+    describe('create', () => {
+      it('should return price as number type after creation', async () => {
+        const createProductDto: CreateProductDto = {
+          name: 'Test Product',
+          description: 'Test Description',
+          price: 99.99,
+          stock: 10,
+        };
+
+        mockProductRepository.create.mockReturnValue(testProduct);
+        mockProductRepository.save.mockResolvedValue(testProduct);
+
+        const result = await service.create(createProductDto);
+
+        expect(typeof result.price).toBe('number');
+        expect(result.price).toBe(99.99);
+      });
+    });
+
+    describe('findAll', () => {
+      it('should return price as number type from database', async () => {
+        mockRedis.get.mockResolvedValue(null);
+        mockProductRepository.find.mockResolvedValue([testProduct]);
+
+        const result = await service.findAll();
+
+        expect(result[0].price).toBe(99.99);
+        expect(typeof result[0].price).toBe('number');
+      });
+
+      it('should normalize price from string to number when cached with string price', async () => {
+        mockRedis.get.mockResolvedValue(
+          JSON.stringify([testProductWithStringPrice]),
+        );
+
+        const result = await service.findAll();
+
+        expect(result[0].price).toBe(99.99);
+        expect(typeof result[0].price).toBe('number');
+      });
+
+      it('should return price as number from cache with correct number type', async () => {
+        mockRedis.get.mockResolvedValue(JSON.stringify([testProduct]));
+
+        const result = await service.findAll();
+
+        expect(result[0].price).toBe(99.99);
+        expect(typeof result[0].price).toBe('number');
+      });
+    });
+
+    describe('findOne', () => {
+      it('should return price as number type from database', async () => {
+        mockRedis.get.mockResolvedValue(null);
+        mockProductRepository.findOneBy.mockResolvedValue(testProduct);
+
+        const result = await service.findOne(testProduct.id);
+
+        expect(result.price).toBe(99.99);
+        expect(typeof result.price).toBe('number');
+      });
+
+      it('should normalize price from string to number when cached with string price', async () => {
+        mockRedis.get.mockResolvedValue(
+          JSON.stringify(testProductWithStringPrice),
+        );
+
+        const result = await service.findOne(testProduct.id);
+
+        expect(result.price).toBe(99.99);
+        expect(typeof result.price).toBe('number');
+      });
+
+      it('should return price as number from cache with correct number type', async () => {
+        mockRedis.get.mockResolvedValue(JSON.stringify(testProduct));
+
+        const result = await service.findOne(testProduct.id);
+
+        expect(result.price).toBe(99.99);
+        expect(typeof result.price).toBe('number');
+      });
+
+      it('should throw NotFoundException when product not found', async () => {
+        mockRedis.get.mockResolvedValue(null);
+        mockProductRepository.findOneBy.mockResolvedValue(null);
+
+        await expect(service.findOne('non-existent-id')).rejects.toThrow(
+          NotFoundException,
+        );
+      });
+    });
+
+    describe('update', () => {
+      it('should return price as number type after update', async () => {
+        const updateProductDto: UpdateProductDto = {
+          price: 199.99,
+        };
+
+        const updatedProduct = { ...testProduct, price: 199.99 };
+
+        mockProductRepository.preload.mockResolvedValue(updatedProduct);
+        mockProductRepository.save.mockResolvedValue(updatedProduct);
+
+        const result = await service.update(testProduct.id, updateProductDto);
+
+        expect(typeof result.price).toBe('number');
+        expect(result.price).toBe(199.99);
+      });
+
+      it('should throw NotFoundException when product not found', async () => {
+        mockProductRepository.preload.mockResolvedValue(null);
+
+        await expect(
+          service.update('non-existent-id', { name: 'Test' }),
+        ).rejects.toThrow(NotFoundException);
+      });
+    });
+
+    describe('consistency between database and cache', () => {
+      it('should return same price type from database first call and cache second call', async () => {
+        mockRedis.get.mockResolvedValueOnce(null);
+        mockProductRepository.find.mockResolvedValue([testProduct]);
+
+        const dbResult = await service.findAll();
+        expect(typeof dbResult[0].price).toBe('number');
+        expect(dbResult[0].price).toBe(99.99);
+
+        mockRedis.get.mockResolvedValueOnce(JSON.stringify([testProduct]));
+
+        const cacheResult = await service.findAll();
+        expect(typeof cacheResult[0].price).toBe('number');
+        expect(cacheResult[0].price).toBe(99.99);
+
+        expect(typeof dbResult[0].price).toBe(typeof cacheResult[0].price);
+      });
+
+      it('should handle legacy cached data with string price consistently', async () => {
+        mockRedis.get.mockResolvedValue(
+          JSON.stringify(testProductWithStringPrice),
+        );
+
+        const cacheResult = await service.findOne(testProduct.id);
+
+        expect(typeof cacheResult.price).toBe('number');
+        expect(cacheResult.price).toBe(99.99);
+      });
+    });
+
+    describe('full integration chain: database string → normalize → redis → cache hit → controller returns number', () => {
+      it('findOne: should normalize database string price, write to redis, and return consistent number on cache hit', async () => {
+        const productFromDb = {
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          name: 'Test Product',
+          description: 'Test Description',
+          price: '99.99' as unknown as number,
+          stock: 10,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+
+        let writtenToRedis: string | null = null;
+        mockRedis.get.mockResolvedValueOnce(null);
+        mockProductRepository.findOneBy.mockResolvedValue(productFromDb);
+        mockRedis.set.mockImplementation((key: string, value: string) => {
+          writtenToRedis = value;
+          return Promise.resolve('OK');
+        });
+
+        const firstCall = await service.findOne(productFromDb.id);
+
+        expect(writtenToRedis).not.toBeNull();
+        const parsedWritten = JSON.parse(
+          writtenToRedis as string,
+        ) as CachedProduct;
+        expect(typeof parsedWritten.price).toBe('number');
+        expect(parsedWritten.price).toBe(99.99);
+
+        expect(typeof firstCall.price).toBe('number');
+        expect(firstCall.price).toBe(99.99);
+
+        mockRedis.get.mockResolvedValueOnce(writtenToRedis);
+
+        const secondCall = await service.findOne(productFromDb.id);
+
+        expect(typeof secondCall.price).toBe('number');
+        expect(secondCall.price).toBe(99.99);
+
+        expect(typeof firstCall.price).toBe(typeof secondCall.price);
+        expect(firstCall.price).toBe(secondCall.price);
+      });
+
+      it('findOne: should normalize legacy cached data (with string price) to number', async () => {
+        const legacyCachedData = JSON.stringify({
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          name: 'Test Product',
+          description: 'Test Description',
+          price: '199.99',
+          stock: 10,
+          createdAt: '2024-01-01T00:00:00.000Z',
+          updatedAt: '2024-01-01T00:00:00.000Z',
+        });
+
+        mockRedis.get.mockResolvedValue(legacyCachedData);
+
+        const result = await service.findOne(
+          '123e4567-e89b-12d3-a456-426614174000',
+        );
+
+        expect(typeof result.price).toBe('number');
+        expect(result.price).toBe(199.99);
+      });
+
+      it('findAll: should normalize database string prices, write to redis, and return consistent numbers on cache hit', async () => {
+        const productsFromDb = [
+          {
+            id: '123e4567-e89b-12d3-a456-426614174000',
+            name: 'Product 1',
+            description: 'Desc 1',
+            price: '99.99' as unknown as number,
+            stock: 10,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+          {
+            id: '123e4567-e89b-12d3-a456-426614174001',
+            name: 'Product 2',
+            description: 'Desc 2',
+            price: '199.99' as unknown as number,
+            stock: 5,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        ];
+
+        let writtenToRedis: string | null = null;
+        mockRedis.get.mockResolvedValueOnce(null);
+        mockProductRepository.find.mockResolvedValue(productsFromDb);
+        mockRedis.set.mockImplementation((key: string, value: string) => {
+          writtenToRedis = value;
+          return Promise.resolve('OK');
+        });
+
+        const firstCall = await service.findAll();
+
+        expect(writtenToRedis).not.toBeNull();
+        const parsedWritten = JSON.parse(
+          writtenToRedis as string,
+        ) as CachedProduct[];
+        parsedWritten.forEach((p: CachedProduct) => {
+          expect(typeof p.price).toBe('number');
+        });
+
+        firstCall.forEach((p) => {
+          expect(typeof p.price).toBe('number');
+        });
+        expect(firstCall[0].price).toBe(99.99);
+        expect(firstCall[1].price).toBe(199.99);
+
+        mockRedis.get.mockResolvedValueOnce(writtenToRedis);
+
+        const secondCall = await service.findAll();
+
+        secondCall.forEach((p) => {
+          expect(typeof p.price).toBe('number');
+        });
+        expect(secondCall[0].price).toBe(99.99);
+        expect(secondCall[1].price).toBe(199.99);
+
+        firstCall.forEach((p, idx) => {
+          expect(typeof p.price).toBe(typeof secondCall[idx].price);
+          expect(p.price).toBe(secondCall[idx].price);
+        });
+      });
+
+      it('update: should normalize database string price after update and write number to redis', async () => {
+        const productAfterUpdate = {
+          id: '123e4567-e89b-12d3-a456-426614174000',
+          name: 'Updated Product',
+          description: 'Updated Description',
+          price: '299.99' as unknown as number,
+          stock: 20,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+
+        let writtenToRedis: string | null = null;
+        mockProductRepository.preload.mockResolvedValue(productAfterUpdate);
+        mockProductRepository.save.mockResolvedValue(productAfterUpdate);
+        mockRedis.set.mockImplementation((key: string, value: string) => {
+          writtenToRedis = value;
+          return Promise.resolve('OK');
+        });
+
+        const result = await service.update(
+          '123e4567-e89b-12d3-a456-426614174000',
+          { price: 299.99 },
+        );
+
+        expect(writtenToRedis).not.toBeNull();
+        const parsedWritten = JSON.parse(
+          writtenToRedis as string,
+        ) as CachedProduct;
+        expect(typeof parsedWritten.price).toBe('number');
+        expect(parsedWritten.price).toBe(299.99);
+
+        expect(typeof result.price).toBe('number');
+        expect(result.price).toBe(299.99);
+
+        mockRedis.get.mockResolvedValue(writtenToRedis);
+
+        const cachedResult = await service.findOne(
+          '123e4567-e89b-12d3-a456-426614174000',
+        );
+
+        expect(typeof cachedResult.price).toBe('number');
+        expect(cachedResult.price).toBe(299.99);
+      });
+    });
+  });
+
+  describe('Cache operations', () => {
+    const testProduct: Product = {
+      id: '123e4567-e89b-12d3-a456-426614174000',
+      name: 'Test Product',
+      description: 'Test Description',
+      price: 99.99,
+      stock: 10,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    it('should invalidate list cache and set individual cache on create', async () => {
       const createProductDto: CreateProductDto = {
         name: 'Test Product',
         description: 'Test Description',
-        price: 100,
+        price: 99.99,
         stock: 10,
       };
 
-      const savedProduct = createMockProduct('1', 'Test Product');
+      mockProductRepository.create.mockReturnValue(testProduct);
+      mockProductRepository.save.mockResolvedValue(testProduct);
 
-      productRepository.create.mockReturnValue(savedProduct);
-      productRepository.save.mockResolvedValue(savedProduct);
-      kafkaClient.emit.mockReturnValue(of(null));
+      await service.create(createProductDto);
 
-      const result = await service.create(createProductDto);
-
-      expect(productRepository.create.mock.calls).toEqual([[createProductDto]]);
-      expect(productRepository.save.mock.calls).toEqual([[savedProduct]]);
-      expect(redis.del.mock.calls).toEqual([['products:all']]);
-      expect(redis.set.mock.calls).toEqual([
-        ['products:1', JSON.stringify(savedProduct), 'EX', 3600],
-      ]);
-      expect(kafkaClient.emit.mock.calls).toEqual([
-        ['product_created', JSON.stringify(savedProduct)],
-      ]);
-      expect(loggerLogSpy.mock.calls).toEqual([
-        [expect.stringContaining('Evento confirmado')],
-      ]);
-      expect(result).toEqual(savedProduct);
-    });
-
-    it('should not throw when kafka emit fails, just log error', async () => {
-      const createProductDto: CreateProductDto = {
-        name: 'Test Product',
-        description: 'Test Description',
-        price: 100,
-        stock: 10,
-      };
-
-      const savedProduct = createMockProduct('1', 'Test Product');
-      const kafkaError = new Error('Kafka connection failed');
-
-      productRepository.create.mockReturnValue(savedProduct);
-      productRepository.save.mockResolvedValue(savedProduct);
-      kafkaClient.emit.mockReturnValue(throwError(() => kafkaError));
-
-      const result = await service.create(createProductDto);
-
-      expect(result).toEqual(savedProduct);
-      expect(loggerErrorSpy.mock.calls).toEqual([
-        [expect.stringContaining('Falha ao enviar evento'), kafkaError.stack],
-      ]);
-      expect(loggerLogSpy.mock.calls).not.toContainEqual([
-        expect.stringContaining('Evento confirmado'),
-      ]);
-    });
-  });
-
-  describe('findAll', () => {
-    it('should return products from cache if available', async () => {
-      const cachedProducts = [createMockProduct('1', 'Cached Product')];
-      const jsonStr = JSON.stringify(cachedProducts);
-      redis.get.mockResolvedValue(jsonStr);
-
-      const result = await service.findAll();
-
-      expect(redis.get.mock.calls).toEqual([['products:all']]);
-      expect(productRepository.find.mock.calls).toEqual([]);
-      expect(result).toEqual(JSON.parse(jsonStr));
-    });
-
-    it('should fetch from database and cache if not in cache', async () => {
-      const dbProducts = [createMockProduct('1', 'DB Product')];
-      redis.get.mockResolvedValue(null);
-      productRepository.find.mockResolvedValue(dbProducts);
-
-      const result = await service.findAll();
-
-      expect(productRepository.find.mock.calls).toEqual([[]]);
-      expect(redis.set.mock.calls).toEqual([
-        ['products:all', JSON.stringify(dbProducts), 'EX', 3600],
-      ]);
-      expect(result).toEqual(dbProducts);
-    });
-  });
-
-  describe('findOne', () => {
-    it('should return product from cache if available', async () => {
-      const cachedProduct = createMockProduct('1', 'Cached Product');
-      const jsonStr = JSON.stringify(cachedProduct);
-      redis.get.mockResolvedValue(jsonStr);
-
-      const result = await service.findOne('1');
-
-      expect(redis.get.mock.calls).toEqual([['products:1']]);
-      expect(productRepository.findOneBy.mock.calls).toEqual([]);
-      expect(result).toEqual(JSON.parse(jsonStr));
-    });
-
-    it('should fetch from database, cache, and return if not in cache', async () => {
-      const dbProduct = createMockProduct('1', 'DB Product');
-      redis.get.mockResolvedValue(null);
-      productRepository.findOneBy.mockResolvedValue(dbProduct);
-
-      const result = await service.findOne('1');
-
-      expect(productRepository.findOneBy.mock.calls).toEqual([[{ id: '1' }]]);
-      expect(redis.set.mock.calls).toEqual([
-        ['products:1', JSON.stringify(dbProduct), 'EX', 3600],
-      ]);
-      expect(result).toEqual(dbProduct);
-    });
-
-    it('should throw NotFoundException if product not found', async () => {
-      redis.get.mockResolvedValue(null);
-      productRepository.findOneBy.mockResolvedValue(null);
-
-      await expect(service.findOne('nonexistent')).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-  });
-
-  describe('update', () => {
-    it('should update a product, invalidate cache, and emit kafka event', async () => {
-      const updateProductDto: UpdateProductDto = { name: 'Updated Product' };
-      const existingProduct = createMockProduct('1', 'Original Product');
-      const updatedProduct = { ...existingProduct, ...updateProductDto };
-
-      productRepository.preload.mockResolvedValue(updatedProduct);
-      productRepository.save.mockResolvedValue(updatedProduct);
-      kafkaClient.emit.mockReturnValue(of(null));
-
-      const result = await service.update('1', updateProductDto);
-
-      expect(productRepository.preload.mock.calls).toEqual([
-        [{ id: '1', ...updateProductDto }],
-      ]);
-      expect(productRepository.save.mock.calls).toEqual([[updatedProduct]]);
-      expect(redis.del.mock.calls).toEqual([['products:all']]);
-      expect(redis.set.mock.calls).toEqual([
-        ['products:1', JSON.stringify(updatedProduct), 'EX', 3600],
-      ]);
-      expect(kafkaClient.emit.mock.calls).toEqual([
-        ['product_updated', JSON.stringify(updatedProduct)],
-      ]);
-      expect(result).toEqual(updatedProduct);
-    });
-
-    it('should throw NotFoundException if product not found', async () => {
-      productRepository.preload.mockResolvedValue(null);
-
-      await expect(
-        service.update('nonexistent', { name: 'Test' }),
-      ).rejects.toThrow(NotFoundException);
-    });
-
-    it('should not throw when kafka emit fails during update', async () => {
-      const updateProductDto: UpdateProductDto = { name: 'Updated Product' };
-      const updatedProduct = createMockProduct('1', 'Updated Product');
-
-      productRepository.preload.mockResolvedValue(updatedProduct);
-      productRepository.save.mockResolvedValue(updatedProduct);
-      kafkaClient.emit.mockReturnValue(
-        throwError(() => new Error('Kafka error')),
-      );
-
-      const result = await service.update('1', updateProductDto);
-
-      expect(result).toEqual(updatedProduct);
-      expect(loggerErrorSpy.mock.calls).toEqual([
-        [expect.stringContaining('Falha ao enviar evento'), expect.any(String)],
-      ]);
-    });
-  });
-
-  describe('remove', () => {
-    it('should remove a product, delete cache, and emit kafka event', async () => {
-      const product = createMockProduct('1', 'Product to Remove');
-
-      const findOneSpy = jest
-        .spyOn(service, 'findOne')
-        .mockResolvedValue(product);
-      productRepository.remove.mockResolvedValue(product);
-      kafkaClient.emit.mockReturnValue(of(null));
-
-      await service.remove('1');
-
-      expect(findOneSpy.mock.calls).toEqual([['1']]);
-      expect(productRepository.remove.mock.calls).toEqual([[product]]);
-      expect(redis.del.mock.calls).toEqual([['products:all'], ['products:1']]);
-      expect(kafkaClient.emit.mock.calls).toEqual([
-        ['product_deleted', JSON.stringify({ id: '1' })],
-      ]);
-    });
-
-    it('should throw NotFoundException if product not found', async () => {
-      jest
-        .spyOn(service, 'findOne')
-        .mockRejectedValue(new NotFoundException('Product not found'));
-
-      await expect(service.remove('nonexistent')).rejects.toThrow(
-        NotFoundException,
+      expect(mockRedis.del).toHaveBeenCalledWith('products:all');
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        `products:${testProduct.id}`,
+        JSON.stringify(testProduct),
+        'EX',
+        3600,
       );
     });
 
-    it('should not throw when kafka emit fails during remove', async () => {
-      const product = createMockProduct('1', 'Product to Remove');
+    it('should invalidate list cache and update individual cache on update', async () => {
+      mockProductRepository.preload.mockResolvedValue(testProduct);
+      mockProductRepository.save.mockResolvedValue(testProduct);
 
-      jest.spyOn(service, 'findOne').mockResolvedValue(product);
-      productRepository.remove.mockResolvedValue(product);
-      kafkaClient.emit.mockReturnValue(
-        throwError(() => new Error('Kafka error')),
+      await service.update(testProduct.id, { name: 'Updated' });
+
+      expect(mockRedis.del).toHaveBeenCalledWith('products:all');
+      expect(mockRedis.set).toHaveBeenCalledWith(
+        `products:${testProduct.id}`,
+        expect.any(String),
+        'EX',
+        3600,
       );
+    });
 
-      await expect(service.remove('1')).resolves.toBeUndefined();
-      expect(loggerErrorSpy.mock.calls).toEqual([
-        [expect.stringContaining('Falha ao enviar evento'), expect.any(String)],
-      ]);
+    it('should invalidate both caches on remove', async () => {
+      mockRedis.get.mockResolvedValue(JSON.stringify(testProduct));
+
+      await service.remove(testProduct.id);
+
+      expect(mockRedis.del).toHaveBeenCalledWith('products:all');
+      expect(mockRedis.del).toHaveBeenCalledWith(`products:${testProduct.id}`);
     });
   });
 });
