@@ -41,16 +41,13 @@ export class ProductsService {
   }
 
   async findAll(): Promise<Product[]> {
-    // Tenta pegar do Cache
     const cachedProducts = await this.redis.get('products:all');
     if (cachedProducts) {
       return JSON.parse(cachedProducts) as Product[];
     }
 
-    // Se não tem no cache, busca no banco
     const products = await this.productRepository.find();
 
-    // Salva no cache por 1 hora
     await this.redis.set('products:all', JSON.stringify(products), 'EX', 3600);
 
     return products;

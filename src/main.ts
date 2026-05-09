@@ -20,7 +20,14 @@ async function bootstrap() {
     },
   });
 
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      forbidNonWhitelisted: true,
+      stopAtFirstError: false,
+    }),
+  );
 
   const config = new DocumentBuilder()
     .setTitle('Products API (NestJS + Postgres + Redis + Kafka)')

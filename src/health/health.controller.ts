@@ -22,12 +22,11 @@ class RedisHealthIndicator extends HealthIndicator {
     try {
       await this.redis.ping();
       return this.getStatus(key, true);
-    } catch (error: unknown) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
+    } catch (error) {
+      const err = error as Error;
       throw new HealthCheckError(
         'Redis check failed',
-        this.getStatus(key, false, { message: errorMessage }),
+        this.getStatus(key, false, { message: err.message }),
       );
     }
   }
@@ -45,15 +44,6 @@ export class HealthController {
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
   ) {
     this.redisIndicator = new RedisHealthIndicator(this.redis);
-  }
-
-  @Get('live')
-  live() {
-    return {
-      status: 'up',
-      service: 'api',
-      timestamp: new Date().toISOString(),
-    };
   }
 
   @Get()
