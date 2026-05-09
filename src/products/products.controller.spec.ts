@@ -5,102 +5,102 @@ import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 
 const mockProductsService = {
-    create: jest.fn(),
-    findAll: jest.fn(),
-    findOne: jest.fn(),
-    update: jest.fn(),
-    remove: jest.fn(),
+  create: jest.fn(),
+  findAll: jest.fn(),
+  findOne: jest.fn(),
+  update: jest.fn(),
+  remove: jest.fn(),
 };
 
 describe('ProductsController', () => {
-    let controller: ProductsController;
+  let controller: ProductsController;
 
-    beforeEach(async () => {
-        const module: TestingModule = await Test.createTestingModule({
-            controllers: [ProductsController],
-            providers: [
-                {
-                    provide: ProductsService,
-                    useValue: mockProductsService,
-                },
-            ],
-        }).compile();
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [ProductsController],
+      providers: [
+        {
+          provide: ProductsService,
+          useValue: mockProductsService,
+        },
+      ],
+    }).compile();
 
-        controller = module.get<ProductsController>(ProductsController);
-        jest.clearAllMocks();
+    controller = module.get<ProductsController>(ProductsController);
+    jest.clearAllMocks();
+  });
+
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
+
+  describe('create', () => {
+    it('should create a product', async () => {
+      const createProductDto: CreateProductDto = {
+        name: 'Test Product',
+        description: 'Test Description',
+        price: 100,
+        stock: 10,
+      };
+
+      const expectedResult = { id: '1', ...createProductDto };
+      mockProductsService.create.mockResolvedValue(expectedResult);
+
+      const result = await controller.create(createProductDto);
+
+      expect(result).toEqual(expectedResult);
+      expect(mockProductsService.create).toHaveBeenCalledWith(createProductDto);
     });
+  });
 
-    it('should be defined', () => {
-        expect(controller).toBeDefined();
+  describe('findAll', () => {
+    it('should return all products', async () => {
+      const expectedResult = [{ id: '1', name: 'Product 1' }];
+      mockProductsService.findAll.mockResolvedValue(expectedResult);
+
+      const result = await controller.findAll();
+
+      expect(result).toEqual(expectedResult);
+      expect(mockProductsService.findAll).toHaveBeenCalled();
     });
+  });
 
-    describe('create', () => {
-        it('should create a product', async () => {
-            const createProductDto: CreateProductDto = {
-                name: 'Test Product',
-                description: 'Test Description',
-                price: 100,
-                stock: 10,
-            };
+  describe('findOne', () => {
+    it('should return a product', async () => {
+      const expectedResult = { id: '1', name: 'Product 1' };
+      mockProductsService.findOne.mockResolvedValue(expectedResult);
 
-            const expectedResult = { id: '1', ...createProductDto };
-            mockProductsService.create.mockResolvedValue(expectedResult);
+      const result = await controller.findOne('1');
 
-            const result = await controller.create(createProductDto);
-
-            expect(result).toEqual(expectedResult);
-            expect(mockProductsService.create).toHaveBeenCalledWith(createProductDto);
-        });
+      expect(result).toEqual(expectedResult);
+      expect(mockProductsService.findOne).toHaveBeenCalledWith('1');
     });
+  });
 
-    describe('findAll', () => {
-        it('should return all products', async () => {
-            const expectedResult = [{ id: '1', name: 'Product 1' }];
-            mockProductsService.findAll.mockResolvedValue(expectedResult);
+  describe('update', () => {
+    it('should update a product', async () => {
+      const updateProductDto: UpdateProductDto = { name: 'Updated Name' };
+      const expectedResult = { id: '1', name: 'Updated Name' };
+      mockProductsService.update.mockResolvedValue(expectedResult);
 
-            const result = await controller.findAll();
+      const result = await controller.update('1', updateProductDto);
 
-            expect(result).toEqual(expectedResult);
-            expect(mockProductsService.findAll).toHaveBeenCalled();
-        });
+      expect(result).toEqual(expectedResult);
+      expect(mockProductsService.update).toHaveBeenCalledWith(
+        '1',
+        updateProductDto,
+      );
     });
+  });
 
-    describe('findOne', () => {
-        it('should return a product', async () => {
-            const expectedResult = { id: '1', name: 'Product 1' };
-            mockProductsService.findOne.mockResolvedValue(expectedResult);
+  describe('remove', () => {
+    it('should remove a product', async () => {
+      mockProductsService.remove.mockResolvedValue(undefined);
 
-            const result = await controller.findOne('1');
+      const result = await controller.remove('1');
 
-            expect(result).toEqual(expectedResult);
-            expect(mockProductsService.findOne).toHaveBeenCalledWith('1');
-        });
+      expect(result).toBeUndefined();
+      expect(mockProductsService.remove).toHaveBeenCalledWith('1');
     });
-
-    describe('update', () => {
-        it('should update a product', async () => {
-            const updateProductDto: UpdateProductDto = { name: 'Updated Name' };
-            const expectedResult = { id: '1', name: 'Updated Name' };
-            mockProductsService.update.mockResolvedValue(expectedResult);
-
-            const result = await controller.update('1', updateProductDto);
-
-            expect(result).toEqual(expectedResult);
-            expect(mockProductsService.update).toHaveBeenCalledWith(
-                '1',
-                updateProductDto,
-            );
-        });
-    });
-
-    describe('remove', () => {
-        it('should remove a product', async () => {
-            mockProductsService.remove.mockResolvedValue(undefined);
-
-            const result = await controller.remove('1');
-
-            expect(result).toBeUndefined();
-            expect(mockProductsService.remove).toHaveBeenCalledWith('1');
-        });
-    });
+  });
 });

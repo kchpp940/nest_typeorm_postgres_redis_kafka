@@ -3,106 +3,113 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ClientKafka } from '@nestjs/microservices';
 import { Redis } from 'ioredis';
+import { lastValueFrom } from 'rxjs';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Product } from './entities/product.entity';
 
 @Injectable()
 export class ProductsService {
-    private readonly logger = new Logger(ProductsService.name);
+  private readonly logger = new Logger(ProductsService.name);
 
-    constructor(
-        @InjectRepository(Product)
-        private readonly productRepository: Repository<Product>,
-        @Inject('REDIS_CLIENT') private readonly redis: Redis,
-        @Inject('KAFKA_SERVICE') private readonly kafkaClient: ClientKafka,
-    ) { }
+  constructor(
+    @InjectRepository(Product)
+    private readonly productRepository: Repository<Product>,
+    @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    @Inject('KAFKA_SERVICE') private readonly kafkaClient: ClientKafka,
+  ) {}
 
-    async create(createProductDto: CreateProductDto): Promise<Product> {
-        const product = this.productRepository.create(createProductDto);
-        await this.productRepository.save(product);
+  private async emitKafkaEvent(topic: string, payload: unknown): Promise<void> {
+    try {
+      const serializedPayload =
+        typeof payload === 'string' ? payload : JSON.stringify(payload);
 
-        // Invalida cache de lista e seta cache individual (Write-Through/Write-Behind pattern simplificado)
-        await this.redis.del('products:all');
-        await this.redis.set(
-            `products:${product.id}`,
-            JSON.stringify(product),
-            'EX',
-            3600,
-        );
+      await lastValueFrom(this.kafkaClient.emit(topic, serializedPayload));
 
-        // Emite evento Kafka
-        this.kafkaClient.emit('product_created', JSON.stringify(product));
-        this.logger.log(
-            `🚀 [PRODUCER] Evento enviado: product_created para ID ${product.id}`,
-        );
+      this.logger.log(`✅ [KAFKA] Evento confirmado: ${topic}`);
+    } catch (error) {
+      this.logger.error(
+        `❌ [KAFKA] Falha ao enviar evento: ${topic} - ${error instanceof Error ? error.message : String(error)}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
+  }
 
-        return product;
+  async create(createProductDto: CreateProductDto): Promise<Product> {
+    const product = this.productRepository.create(createProductDto);
+    await this.productRepository.save(product);
+
+    await this.redis.del('products:all');
+    await this.redis.set(
+      `products:${product.id}`,
+      JSON.stringify(product),
+      'EX',
+      3600,
+    );
+
+    await this.emitKafkaEvent('product_created', product);
+
+    return product;
+  }
+
+  async findAll(): Promise<Product[]> {
+    const cachedProducts = await this.redis.get('products:all');
+    if (cachedProducts) {
+      return JSON.parse(cachedProducts) as Product[];
     }
 
-    async findAll(): Promise<Product[]> {
-        // Tenta pegar do Cache
-        const cachedProducts = await this.redis.get('products:all');
-        if (cachedProducts) {
-            return JSON.parse(cachedProducts);
-        }
+    const products = await this.productRepository.find();
 
-        // Se não tem no cache, busca no banco
-        const products = await this.productRepository.find();
+    await this.redis.set('products:all', JSON.stringify(products), 'EX', 3600);
 
-        // Salva no cache por 1 hora
-        await this.redis.set('products:all', JSON.stringify(products), 'EX', 3600);
+    return products;
+  }
 
-        return products;
+  async findOne(id: string): Promise<Product> {
+    const cachedProduct = await this.redis.get(`products:${id}`);
+    if (cachedProduct) {
+      return JSON.parse(cachedProduct) as Product;
     }
 
-    async findOne(id: string): Promise<Product> {
-        const cachedProduct = await this.redis.get(`products:${id}`);
-        if (cachedProduct) {
-            return JSON.parse(cachedProduct);
-        }
-
-        const product = await this.productRepository.findOneBy({ id });
-        if (!product) {
-            throw new NotFoundException(`Product with ID ${id} not found`);
-        }
-
-        await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
-        return product;
+    const product = await this.productRepository.findOneBy({ id });
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
     }
 
-    async update(
-        id: string,
-        updateProductDto: UpdateProductDto,
-    ): Promise<Product> {
-        const product = await this.productRepository.preload({
-            id,
-            ...updateProductDto,
-        }); // preload verifica se o item existe
+    await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
+    return product;
+  }
 
-        if (!product) {
-            throw new NotFoundException(`Product with ID ${id} not found`);
-        }
+  async update(
+    id: string,
+    updateProductDto: UpdateProductDto,
+  ): Promise<Product> {
+    const product = await this.productRepository.preload({
+      id,
+      ...updateProductDto,
+    });
 
-        await this.productRepository.save(product);
-
-        // Invalida/Atualiza Cache
-        await this.redis.del('products:all');
-        await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
-
-        // Kafka
-        this.kafkaClient.emit('product_updated', JSON.stringify(product));
-
-        return product;
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
     }
 
-    async remove(id: string): Promise<void> {
-        const product = await this.findOne(id); // Garante que existe
-        await this.productRepository.remove(product);
+    await this.productRepository.save(product);
 
-        await this.redis.del('products:all');
-        await this.redis.del(`products:${id}`);
+    await this.redis.del('products:all');
+    await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
 
-        this.kafkaClient.emit('product_deleted', { id });
-    }
+    await this.emitKafkaEvent('product_updated', product);
+
+    return product;
+  }
+
+  async remove(id: string): Promise<void> {
+    const product = await this.findOne(id);
+    await this.productRepository.remove(product);
+
+    await this.redis.del('products:all');
+    await this.redis.del(`products:${id}`);
+
+    await this.emitKafkaEvent('product_deleted', { id });
+  }
 }

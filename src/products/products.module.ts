@@ -34,4 +34,4 @@ import { Product } from './entities/product.entity';
   controllers: [ProductsController, ProductsConsumer],
   providers: [ProductsService],
 })
-export class ProductsModule { }
+export class ProductsModule {}

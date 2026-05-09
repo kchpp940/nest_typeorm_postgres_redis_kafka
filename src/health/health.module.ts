@@ -7,4 +7,4 @@ import { RedisModule } from '../redis/redis.module';
   imports: [TerminusModule, RedisModule],
   controllers: [HealthController],
 })
-export class HealthModule { }
+export class HealthModule {}

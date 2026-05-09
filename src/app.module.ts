@@ -12,10 +12,12 @@ import { HealthModule } from './health/health.module';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     // Rate Limiting: Max 10 requests per 60 seconds per IP
-    ThrottlerModule.forRoot([{
-      ttl: 60000, // por minuto
-      limit: 10, // limite de requisicoes GLOBAL por IP de origem 
-    }]),
+    ThrottlerModule.forRoot([
+      {
+        ttl: 60000, // por minuto
+        limit: 10, // limite de requisicoes GLOBAL por IP de origem
+      },
+    ]),
     TypeOrmModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({
@@ -42,4 +44,4 @@ import { HealthModule } from './health/health.module';
     },
   ],
 })
-export class AppModule { }
+export class AppModule {}
