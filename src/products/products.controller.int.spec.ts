@@ -4,33 +4,24 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { ProductsService } from './products.service';
-import { ProductCacheService } from './product-cache.service';
 import { ProductsController } from './products.controller';
 import { Product } from './entities/product.entity';
-import { ProductEventPublisher } from './events/product-event.publisher';
 
 describe('ProductsController (Integration)', () => {
   let app: INestApplication<App>;
 
   const mockFind = jest.fn();
-  const mockFindOneBy = jest.fn();
+  const mockFindOne = jest.fn();
   const mockCreate = jest.fn();
   const mockSave = jest.fn();
   const mockPreload = jest.fn();
   const mockRemove = jest.fn();
 
-  const mockCacheGetAllProducts = jest.fn();
-  const mockCacheSetAllProducts = jest.fn();
-  const mockCacheGetProduct = jest.fn();
-  const mockCacheSetProduct = jest.fn();
-  const mockCacheInvalidateAllProducts = jest.fn();
-  const mockCacheInvalidateProduct = jest.fn();
-  const mockCacheInvalidateProductAndAll = jest.fn();
-  const mockCacheRefreshProduct = jest.fn();
+  const mockRedisGet = jest.fn();
+  const mockRedisSet = jest.fn();
+  const mockRedisDel = jest.fn();
 
-  const mockPublishProductCreated = jest.fn();
-  const mockPublishProductUpdated = jest.fn();
-  const mockPublishProductDeleted = jest.fn();
+  const mockKafkaEmit = jest.fn();
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -41,7 +32,7 @@ describe('ProductsController (Integration)', () => {
           provide: getRepositoryToken(Product),
           useValue: {
             find: mockFind,
-            findOneBy: mockFindOneBy,
+            findOneBy: mockFindOne,
             create: mockCreate,
             save: mockSave,
             preload: mockPreload,
@@ -49,24 +40,17 @@ describe('ProductsController (Integration)', () => {
           },
         },
         {
-          provide: ProductCacheService,
+          provide: 'REDIS_CLIENT',
           useValue: {
-            getAllProducts: mockCacheGetAllProducts,
-            setAllProducts: mockCacheSetAllProducts,
-            getProduct: mockCacheGetProduct,
-            setProduct: mockCacheSetProduct,
-            invalidateAllProducts: mockCacheInvalidateAllProducts,
-            invalidateProduct: mockCacheInvalidateProduct,
-            invalidateProductAndAll: mockCacheInvalidateProductAndAll,
-            refreshProduct: mockCacheRefreshProduct,
+            get: mockRedisGet,
+            set: mockRedisSet,
+            del: mockRedisDel,
           },
         },
         {
-          provide: ProductEventPublisher,
+          provide: 'KAFKA_SERVICE',
           useValue: {
-            publishProductCreated: mockPublishProductCreated,
-            publishProductUpdated: mockPublishProductUpdated,
-            publishProductDeleted: mockPublishProductDeleted,
+            emit: mockKafkaEmit,
           },
         },
       ],
@@ -77,9 +61,7 @@ describe('ProductsController (Integration)', () => {
     await app.init();
 
     jest.clearAllMocks();
-
-    mockCacheGetAllProducts.mockResolvedValue(null);
-    mockCacheGetProduct.mockResolvedValue(null);
+    mockRedisGet.mockResolvedValue(null);
   });
 
   afterEach(async () => {
@@ -89,12 +71,12 @@ describe('ProductsController (Integration)', () => {
   });
 
   describe('GET /products', () => {
-    it('should return products from cache', async () => {
-      const cachedProducts: Product[] = [
+    it('should return all products', async () => {
+      const products: Product[] = [
         {
           id: '1',
-          name: 'Cached Product',
-          description: 'Cached',
+          name: 'Test Product',
+          description: 'Test',
           price: 100,
           stock: 10,
           createdAt: new Date(),
@@ -102,7 +84,7 @@ describe('ProductsController (Integration)', () => {
         },
       ];
 
-      mockCacheGetAllProducts.mockResolvedValue(cachedProducts);
+      mockFind.mockResolvedValue(products);
 
       const response = await request(app.getHttpServer())
         .get('/products')
@@ -111,41 +93,14 @@ describe('ProductsController (Integration)', () => {
       const body = response.body as Product[];
       expect(body).toHaveLength(1);
       expect(body[0].id).toBe('1');
-      expect(body[0].name).toBe('Cached Product');
-      expect(mockFind).not.toHaveBeenCalled();
-    });
-
-    it('should return products from database when cache miss', async () => {
-      const product: Product = {
-        id: '1',
-        name: 'Database Product',
-        description: 'Database',
-        price: 100,
-        stock: 10,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      mockCacheGetAllProducts.mockResolvedValue(null);
-      mockFind.mockResolvedValue([product]);
-
-      const response = await request(app.getHttpServer())
-        .get('/products')
-        .expect(200);
-
-      const body = response.body as Product[];
-      expect(body).toHaveLength(1);
-      expect(body[0].id).toBe('1');
-      expect(mockFind).toHaveBeenCalled();
-      expect(mockCacheSetAllProducts).toHaveBeenCalledWith([product]);
     });
   });
 
   describe('GET /products/:id', () => {
-    it('should return product from cache', async () => {
+    it('should return product when it exists', async () => {
       const product: Product = {
         id: '1',
-        name: 'Cached Product',
+        name: 'Test Product',
         description: 'Test',
         price: 100,
         stock: 10,
@@ -153,7 +108,7 @@ describe('ProductsController (Integration)', () => {
         updatedAt: new Date(),
       };
 
-      mockCacheGetProduct.mockResolvedValue(product);
+      mockFindOne.mockResolvedValue(product);
 
       const response = await request(app.getHttpServer())
         .get('/products/1')
@@ -161,38 +116,10 @@ describe('ProductsController (Integration)', () => {
 
       const body = response.body as Product;
       expect(body.id).toBe('1');
-      expect(body.name).toBe('Cached Product');
-      expect(mockFindOneBy).not.toHaveBeenCalled();
-    });
-
-    it('should return product from database when cache miss', async () => {
-      const product: Product = {
-        id: '1',
-        name: 'Database Product',
-        description: 'Test',
-        price: 100,
-        stock: 10,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(product);
-
-      const response = await request(app.getHttpServer())
-        .get('/products/1')
-        .expect(200);
-
-      const body = response.body as Product;
-      expect(body.id).toBe('1');
-      expect(body.name).toBe('Database Product');
-      expect(mockFindOneBy).toHaveBeenCalled();
-      expect(mockCacheSetProduct).toHaveBeenCalledWith(product);
     });
 
     it('should return 404 when product does not exist', async () => {
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(null);
+      mockFindOne.mockResolvedValue(null);
 
       const response = await request(app.getHttpServer())
         .get('/products/non-existent')
@@ -204,12 +131,12 @@ describe('ProductsController (Integration)', () => {
   });
 
   describe('POST /products', () => {
-    it('should create a product and refresh cache', async () => {
+    it('should create a product', async () => {
       const createDto = {
         name: 'New Product',
-        description: 'Test',
-        price: 100,
-        stock: 10,
+        description: 'New Description',
+        price: 99.99,
+        stock: 50,
       };
 
       const createdProduct: Product = {
@@ -230,18 +157,14 @@ describe('ProductsController (Integration)', () => {
       const body = response.body as Product;
       expect(body.id).toBe('1');
       expect(body.name).toBe('New Product');
-      expect(mockCacheRefreshProduct).toHaveBeenCalledWith(createdProduct);
-      expect(mockPublishProductCreated).toHaveBeenCalledWith(createdProduct);
     });
   });
 
   describe('PATCH /products/:id', () => {
-    it('should update a product and refresh cache', async () => {
-      const updateDto = { name: 'Updated Name' };
-
-      const updatedProduct: Product = {
+    it('should update a product', async () => {
+      const existingProduct: Product = {
         id: '1',
-        name: 'Updated Name',
+        name: 'Original',
         description: 'Original',
         price: 100,
         stock: 10,
@@ -249,18 +172,21 @@ describe('ProductsController (Integration)', () => {
         updatedAt: new Date(),
       };
 
+      const updatedProduct: Product = {
+        ...existingProduct,
+        name: 'Updated Name',
+      };
+
       mockPreload.mockResolvedValue(updatedProduct);
       mockSave.mockResolvedValue(updatedProduct);
 
       const response = await request(app.getHttpServer())
         .patch('/products/1')
-        .send(updateDto)
+        .send({ name: 'Updated Name' })
         .expect(200);
 
       const body = response.body as { name: string };
       expect(body.name).toBe('Updated Name');
-      expect(mockCacheRefreshProduct).toHaveBeenCalledWith(updatedProduct);
-      expect(mockPublishProductUpdated).toHaveBeenCalledWith(updatedProduct);
     });
 
     it('should return 404 when updating non-existent product', async () => {
@@ -277,29 +203,25 @@ describe('ProductsController (Integration)', () => {
   });
 
   describe('DELETE /products/:id', () => {
-    it('should delete product and invalidate cache', async () => {
-      const product: Product = {
+    it('should delete a product', async () => {
+      const product = {
         id: '1',
         name: 'Test Product',
-        description: 'Test',
-        price: 100,
-        stock: 10,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
+      } as Product;
 
-      mockCacheGetProduct.mockResolvedValue(product);
-      mockRemove.mockResolvedValue(product);
+      mockFindOne.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
 
       await request(app.getHttpServer()).delete('/products/1').expect(200);
 
-      expect(mockCacheInvalidateProductAndAll).toHaveBeenCalledWith('1');
-      expect(mockPublishProductDeleted).toHaveBeenCalledWith('1');
+      expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
+      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
+        id: '1',
+      });
     });
 
     it('should return 404 when deleting non-existent product', async () => {
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(null);
+      mockFindOne.mockResolvedValue(null);
 
       const response = await request(app.getHttpServer())
         .delete('/products/non-existent')
@@ -307,7 +229,6 @@ describe('ProductsController (Integration)', () => {
 
       const body = response.body as { message: string };
       expect(body.message).toBe('Product with ID non-existent not found');
-      expect(mockPublishProductDeleted).not.toHaveBeenCalled();
     });
   });
 });

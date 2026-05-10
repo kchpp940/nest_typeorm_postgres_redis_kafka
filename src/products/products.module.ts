@@ -3,11 +3,9 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ProductsService } from './products.service';
-import { ProductCacheService } from './product-cache.service';
 import { ProductsController } from './products.controller';
 import { ProductsConsumer } from './products.consumer';
 import { Product } from './entities/product.entity';
-import { ProductEventPublisher } from './events/product-event.publisher';
 
 @Module({
   imports: [
@@ -34,6 +32,6 @@ import { ProductEventPublisher } from './events/product-event.publisher';
     ]),
   ],
   controllers: [ProductsController, ProductsConsumer],
-  providers: [ProductsService, ProductCacheService, ProductEventPublisher],
+  providers: [ProductsService],
 })
 export class ProductsModule {}

@@ -2,32 +2,23 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
-import { ProductCacheService } from './product-cache.service';
 import { Product } from './entities/product.entity';
-import { ProductEventPublisher } from './events/product-event.publisher';
 
 describe('ProductsService', () => {
   let service: ProductsService;
 
   const mockFind = jest.fn();
-  const mockFindOneBy = jest.fn();
+  const mockFindOne = jest.fn();
   const mockCreate = jest.fn();
   const mockSave = jest.fn();
   const mockPreload = jest.fn();
   const mockRemove = jest.fn();
 
-  const mockCacheGetAllProducts = jest.fn();
-  const mockCacheSetAllProducts = jest.fn();
-  const mockCacheGetProduct = jest.fn();
-  const mockCacheSetProduct = jest.fn();
-  const mockCacheInvalidateAllProducts = jest.fn();
-  const mockCacheInvalidateProduct = jest.fn();
-  const mockCacheInvalidateProductAndAll = jest.fn();
-  const mockCacheRefreshProduct = jest.fn();
+  const mockRedisGet = jest.fn();
+  const mockRedisSet = jest.fn();
+  const mockRedisDel = jest.fn();
 
-  const mockPublishProductCreated = jest.fn();
-  const mockPublishProductUpdated = jest.fn();
-  const mockPublishProductDeleted = jest.fn();
+  const mockKafkaEmit = jest.fn();
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -37,7 +28,7 @@ describe('ProductsService', () => {
           provide: getRepositoryToken(Product),
           useValue: {
             find: mockFind,
-            findOneBy: mockFindOneBy,
+            findOneBy: mockFindOne,
             create: mockCreate,
             save: mockSave,
             preload: mockPreload,
@@ -45,24 +36,17 @@ describe('ProductsService', () => {
           },
         },
         {
-          provide: ProductCacheService,
+          provide: 'REDIS_CLIENT',
           useValue: {
-            getAllProducts: mockCacheGetAllProducts,
-            setAllProducts: mockCacheSetAllProducts,
-            getProduct: mockCacheGetProduct,
-            setProduct: mockCacheSetProduct,
-            invalidateAllProducts: mockCacheInvalidateAllProducts,
-            invalidateProduct: mockCacheInvalidateProduct,
-            invalidateProductAndAll: mockCacheInvalidateProductAndAll,
-            refreshProduct: mockCacheRefreshProduct,
+            get: mockRedisGet,
+            set: mockRedisSet,
+            del: mockRedisDel,
           },
         },
         {
-          provide: ProductEventPublisher,
+          provide: 'KAFKA_SERVICE',
           useValue: {
-            publishProductCreated: mockPublishProductCreated,
-            publishProductUpdated: mockPublishProductUpdated,
-            publishProductDeleted: mockPublishProductDeleted,
+            emit: mockKafkaEmit,
           },
         },
       ],
@@ -70,9 +54,7 @@ describe('ProductsService', () => {
 
     service = module.get<ProductsService>(ProductsService);
     jest.clearAllMocks();
-
-    mockCacheGetAllProducts.mockResolvedValue(null);
-    mockCacheGetProduct.mockResolvedValue(null);
+    mockRedisGet.mockResolvedValue(null);
   });
 
   it('should be defined', () => {
@@ -80,7 +62,7 @@ describe('ProductsService', () => {
   });
 
   describe('create', () => {
-    it('should create a product and refresh cache', async () => {
+    it('should create a product and update cache', async () => {
       const createDto = {
         name: 'Test Product',
         description: 'Test Description',
@@ -90,7 +72,6 @@ describe('ProductsService', () => {
       const createdProduct = {
         id: '1',
         ...createDto,
-        deletedAt: null,
       } as Product;
 
       mockCreate.mockReturnValue(createdProduct);
@@ -101,73 +82,91 @@ describe('ProductsService', () => {
       expect(result).toEqual(createdProduct);
       expect(mockCreate).toHaveBeenCalledWith(createDto);
       expect(mockSave).toHaveBeenCalledWith(createdProduct);
-      expect(mockCacheRefreshProduct).toHaveBeenCalledWith(createdProduct);
-      expect(mockPublishProductCreated).toHaveBeenCalledWith(createdProduct);
+      expect(mockRedisDel).toHaveBeenCalledWith('products:all');
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:1',
+        JSON.stringify(createdProduct),
+        'EX',
+        3600,
+      );
+      expect(mockKafkaEmit).toHaveBeenCalledWith(
+        'product_created',
+        JSON.stringify(createdProduct),
+      );
     });
   });
 
   describe('findAll', () => {
     it('should return all products from cache', async () => {
       const cachedProducts = [
-        { id: '1', name: 'Product 1', deletedAt: null },
-        { id: '2', name: 'Product 2', deletedAt: null },
+        { id: '1', name: 'Product 1' },
+        { id: '2', name: 'Product 2' },
       ];
-      mockCacheGetAllProducts.mockResolvedValue(cachedProducts);
+      mockRedisGet.mockResolvedValue(JSON.stringify(cachedProducts));
 
       const result = await service.findAll();
 
       expect(result).toEqual(cachedProducts);
-      expect(mockCacheGetAllProducts).toHaveBeenCalled();
+      expect(mockRedisGet).toHaveBeenCalledWith('products:all');
       expect(mockFind).not.toHaveBeenCalled();
     });
 
     it('should return all products from database when cache miss', async () => {
       const products = [
-        { id: '1', name: 'Product 1', deletedAt: null } as Product,
-        { id: '2', name: 'Product 2', deletedAt: null } as Product,
+        { id: '1', name: 'Product 1' } as Product,
+        { id: '2', name: 'Product 2' } as Product,
       ];
-      mockCacheGetAllProducts.mockResolvedValue(null);
+      mockRedisGet.mockResolvedValue(null);
       mockFind.mockResolvedValue(products);
 
       const result = await service.findAll();
 
       expect(result).toEqual(products);
       expect(mockFind).toHaveBeenCalled();
-      expect(mockCacheSetAllProducts).toHaveBeenCalledWith(products);
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:all',
+        JSON.stringify(products),
+        'EX',
+        3600,
+      );
     });
   });
 
   describe('findOne', () => {
     it('should return a product from cache', async () => {
-      const product = { id: '1', name: 'Test Product', deletedAt: null };
-      mockCacheGetProduct.mockResolvedValue(product);
+      const product = { id: '1', name: 'Test Product' };
+      mockRedisGet.mockResolvedValue(JSON.stringify(product));
 
       const result = await service.findOne('1');
 
       expect(result).toEqual(product);
-      expect(mockCacheGetProduct).toHaveBeenCalledWith('1');
-      expect(mockFindOneBy).not.toHaveBeenCalled();
+      expect(mockRedisGet).toHaveBeenCalledWith('products:1');
+      expect(mockFindOne).not.toHaveBeenCalled();
     });
 
     it('should return a product from database when cache miss', async () => {
       const product = {
         id: '1',
         name: 'Test Product',
-        deletedAt: null,
       } as Product;
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(product);
+      mockRedisGet.mockResolvedValue(null);
+      mockFindOne.mockResolvedValue(product);
 
       const result = await service.findOne('1');
 
       expect(result).toEqual(product);
-      expect(mockFindOneBy).toHaveBeenCalledWith({ id: '1' });
-      expect(mockCacheSetProduct).toHaveBeenCalledWith(product);
+      expect(mockFindOne).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:1',
+        JSON.stringify(product),
+        'EX',
+        3600,
+      );
     });
 
     it('should throw NotFoundException when product does not exist', async () => {
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(null);
+      mockRedisGet.mockResolvedValue(null);
+      mockFindOne.mockResolvedValue(null);
 
       await expect(service.findOne('non-existent')).rejects.toThrow(
         NotFoundException,
@@ -176,17 +175,15 @@ describe('ProductsService', () => {
   });
 
   describe('update', () => {
-    it('should update a product and refresh cache', async () => {
+    it('should update a product and update cache', async () => {
       const updateDto = { name: 'Updated Name' };
-      const existingProduct = {
+      const updatedProduct = {
         id: '1',
-        name: 'Original Name',
+        name: 'Updated Name',
         description: 'Test',
         price: 100,
         stock: 10,
-        deletedAt: null,
       } as Product;
-      const updatedProduct = { ...existingProduct, ...updateDto } as Product;
 
       mockPreload.mockResolvedValue(updatedProduct);
       mockSave.mockResolvedValue(updatedProduct);
@@ -194,12 +191,18 @@ describe('ProductsService', () => {
       const result = await service.update('1', updateDto);
 
       expect(result).toEqual(updatedProduct);
-      expect(mockPreload).toHaveBeenCalledWith({
-        id: '1',
-        ...updateDto,
-      });
-      expect(mockCacheRefreshProduct).toHaveBeenCalledWith(updatedProduct);
-      expect(mockPublishProductUpdated).toHaveBeenCalledWith(updatedProduct);
+      expect(mockPreload).toHaveBeenCalledWith({ id: '1', ...updateDto });
+      expect(mockRedisDel).toHaveBeenCalledWith('products:all');
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:1',
+        JSON.stringify(updatedProduct),
+        'EX',
+        3600,
+      );
+      expect(mockKafkaEmit).toHaveBeenCalledWith(
+        'product_updated',
+        JSON.stringify(updatedProduct),
+      );
     });
 
     it('should throw NotFoundException when updating non-existent product', async () => {
@@ -212,25 +215,29 @@ describe('ProductsService', () => {
   });
 
   describe('remove', () => {
-    it('should remove a product and invalidate cache', async () => {
+    it('should remove a product and clear caches', async () => {
       const product = {
         id: '1',
         name: 'Test Product',
-        deletedAt: null,
       } as Product;
 
-      mockCacheGetProduct.mockResolvedValue(product);
-      mockSave.mockResolvedValue(product);
+      mockFindOne.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
 
       await service.remove('1');
 
-      expect(mockCacheInvalidateProductAndAll).toHaveBeenCalledWith('1');
-      expect(mockPublishProductDeleted).toHaveBeenCalledWith('1');
+      expect(mockFindOne).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRemove).toHaveBeenCalledWith(product);
+      expect(mockRedisDel).toHaveBeenCalledWith('products:all');
+      expect(mockRedisDel).toHaveBeenCalledWith('products:1');
+      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
+        id: '1',
+      });
     });
 
     it('should throw NotFoundException when removing non-existent product', async () => {
-      mockCacheGetProduct.mockResolvedValue(null);
-      mockFindOneBy.mockResolvedValue(null);
+      mockRedisGet.mockResolvedValue(null);
+      mockFindOne.mockResolvedValue(null);
 
       await expect(service.remove('non-existent')).rejects.toThrow(
         NotFoundException,
