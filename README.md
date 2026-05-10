@@ -80,6 +80,36 @@ Caso o limite seja excedido, a API retorna:
    node scripts/create-db.js
    ```
 
+### ⚠️ Sincronização de Schema (Soft Delete)
+
+Este projeto usa `@DeleteDateColumn()` do TypeORM para implementar **soft delete**. O campo `deletedAt` é gerenciado automaticamente:
+
+- **Ambiente de Desenvolvimento:** O projeto usa `synchronize: true` (definido no `AppModule`). O TypeORM criará automaticamente a coluna `deletedAt` na tabela `product` ao iniciar a aplicação.
+- **Ambiente de Produção:** `synchronize: true` **NÃO DEVE** ser usado em produção. Para implantar em produção, você **DEVE** criar e executar uma migration TypeORM para adicionar a coluna `deletedAt` ao banco de dados existente.
+
+**Exemplo de migration (referência):**
+```typescript
+import { MigrationInterface, QueryRunner, TableColumn } from 'typeorm';
+
+export class AddDeletedAtToProduct1234567890123 implements MigrationInterface {
+  public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.addColumn(
+      'product',
+      new TableColumn({
+        name: 'deletedAt',
+        type: 'timestamp',
+        isNullable: true,
+        default: null,
+      }),
+    );
+  }
+
+  public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.dropColumn('product', 'deletedAt');
+  }
+}
+```
+
 ## ▶️ Execução
 
 **Modo de Desenvolvimento:**
@@ -116,68 +146,6 @@ npm run test
 - `GET /products/:id`: Detalhes de um produto.
 - `PATCH /products/:id`: Atualiza um produto.
 - `DELETE /products/:id`: Remove um produto.
-- `POST /products/:id/deduct-stock`: **扣减商品库存**（并发安全，带事件通知）。
-
-### 📦 库存扣减接口 (`POST /products/:id/deduct-stock`)
-
-使用数据库原子条件更新保证并发安全，成功后清理缓存并发送 Kafka 事件。
-
-**请求示例：**
-```bash
-curl -X POST "http://localhost:3000/products/123e4567-e89b-12d3-a456-426614174000/deduct-stock" \
-  -H "Content-Type: application/json" \
-  -d '{"quantity": 3}'
-```
-
-**请求体说明：**
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `quantity` | number | 是 | 扣减数量，必须是 >= 1 的整数 |
-
-**返回状态说明：**
-
-| 状态 | `status` | `eventSent` | `compensationRequired` | 说明 | 可重试？ |
-|------|----------|-------------|------------------------|------|----------|
-| 200 OK | `COMPLETED` | `true` | `false` | 库存扣减成功，事件已发送 | ❌ 不可重试 |
-| 200 OK | `PARTIAL_SUCCESS` | `false` | `true` | 库存扣减成功，但事件发送失败 | ❌ **不可重试** |
-| 400 | - | - | - | 请求参数验证失败 | ✅ 修正参数后重试 |
-| 404 | - | - | - | 商品不存在 | - |
-| 409 | - | - | - | 库存不足 | - |
-
-**COMPLETED 响应示例：**
-```json
-{
-  "success": true,
-  "status": "COMPLETED",
-  "productId": "123e4567-e89b-12d3-a456-426614174000",
-  "previousStock": 10,
-  "newStock": 7,
-  "quantityDeducted": 3,
-  "eventSent": true,
-  "compensationRequired": false
-}
-```
-
-**PARTIAL_SUCCESS 响应示例：**
-```json
-{
-  "success": true,
-  "status": "PARTIAL_SUCCESS",
-  "productId": "123e4567-e89b-12d3-a456-426614174000",
-  "previousStock": 10,
-  "newStock": 7,
-  "quantityDeducted": 3,
-  "eventSent": false,
-  "compensationRequired": true,
-  "message": "Stock deducted successfully but event notification failed. Do NOT retry this operation as stock has already been deducted. Compensation action may be required for downstream systems."
-}
-```
-
-**⚠️ 重要提示：**
-1. **两种状态都表示库存已扣减**，绝对不可重试！
-2. `PARTIAL_SUCCESS` 时需要**补偿操作**下游系统（如重新发送事件、手动同步等）
-3. `message` 字段会包含详细的操作说明，可直接展示给用户或记录日志
-4. 服务端会记录完整的补偿日志，包含 `productId`、`quantity`、`previousStock`、`newStock`
 
 ## 🐳 Docker (Opcional - Aplicação completa)
 

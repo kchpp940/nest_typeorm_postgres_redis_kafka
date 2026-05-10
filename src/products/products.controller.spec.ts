@@ -1,9 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ProductsController } from './products.controller';
-import { ProductsService, StockDeductionResult } from './products.service';
+import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
-import { DeductStockDto } from './dto/deduct-stock.dto';
 
 const mockProductsService = {
   create: jest.fn(),
@@ -11,7 +10,6 @@ const mockProductsService = {
   findOne: jest.fn(),
   update: jest.fn(),
   remove: jest.fn(),
-  deductStock: jest.fn(),
 };
 
 describe('ProductsController', () => {
@@ -103,31 +101,6 @@ describe('ProductsController', () => {
 
       expect(result).toBeUndefined();
       expect(mockProductsService.remove).toHaveBeenCalledWith('1');
-    });
-  });
-
-  describe('deductStock', () => {
-    it('should deduct stock from a product', async () => {
-      const deductStockDto: DeductStockDto = { quantity: 2 };
-      const expectedResult: StockDeductionResult = {
-        success: true,
-        status: 'COMPLETED',
-        productId: '1',
-        previousStock: 10,
-        newStock: 8,
-        quantityDeducted: 2,
-        eventSent: true,
-        compensationRequired: false,
-      };
-      mockProductsService.deductStock.mockResolvedValue(expectedResult);
-
-      const result = await controller.deductStock('1', deductStockDto);
-
-      expect(result).toEqual(expectedResult);
-      expect(mockProductsService.deductStock).toHaveBeenCalledWith(
-        '1',
-        deductStockDto,
-      );
     });
   });
 });

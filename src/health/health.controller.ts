@@ -24,7 +24,7 @@ class RedisHealthIndicator extends HealthIndicator {
       return this.getStatus(key, true);
     } catch (error) {
       const errorMessage =
-        error instanceof Error ? error.message : String(error);
+        error instanceof Error ? error.message : 'Unknown error';
       throw new HealthCheckError(
         'Redis check failed',
         this.getStatus(key, false, { message: errorMessage }),
