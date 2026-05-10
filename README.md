@@ -132,43 +132,12 @@ A documentação interativa (Swagger) está disponível em:
 Verifique o status de todos os serviços (Banco, Redis, Kafka) em:
 👉 **http://localhost:3000/health**
 
-## 🧪 Verificação e Qualidade
+## 🧪 Testes
 
-### Scripts Disponíveis
-
-| Comando | Descrição |
-|---------|-----------|
-| `npm run lint` | Verificação de código com auto-correção |
-| `npm run lint:ci` | Verificação de código (CI friendly, sem auto-correção) |
-| `npm run lint:fix` | Verificação de código com auto-correção |
-| `npm test` | Executa testes unitários e HTTP specs |
-| `npm run test:ci` | Executa testes (CI friendly: sem cache, runInBand) |
-| `npm run test:cov` | Executa testes com relatório de cobertura |
-| `npm run build` | Compila o projeto |
-| `npm run check` | **Fluxo completo de verificação**: lint:ci → test:ci → build |
-
-### Fluxo Completo de Verificação Local
+**Testes Unitários:**
 ```bash
-npm run check
+npm run test
 ```
-
-### Notas sobre Testes
-
-1. **Sobre Testes E2E**
-   - **Estado atual**: O projeto não possui testes E2E válidos
-   - **Motivo**: Todos os módulos (`TypeOrmModule`, `RedisModule`, `ProductsModule` com Kafka) dependem de serviços externos (PostgreSQL, Redis, Kafka)
-   - **Consequência**: Não há cenários de teste E2E que possam ser executados de forma estável sem dependências externas
-   - **Histórico**: O arquivo `test/app.e2e-spec.ts` original foi removido pois testava a rota `/` que não existe no `AppModule`
-
-2. **ProductCacheService e seus testes - Removidos**
-   - **Motivo**: `ProductCacheService` existia mas não era registrado em nenhum módulo, nem injetado em `ProductsService`
-   - **Consequência**: Era código morto; os testes verificavam comportamento que nunca era executado
-   - **Alternativa**: O cache é gerenciado diretamente no `ProductsService` via `@Inject('REDIS_CLIENT')`
-
-3. **products.controller.int.spec.ts → Renomeado para products.controller.http.spec.ts**
-   - **Motivo**: A extensão `.int.spec.ts` não correspondia ao padrão `testRegex: ".*\\.spec\\.ts$"` do Jest
-   - **Consequência**: O teste válido não era executado pelo `npm test`
-   - **Estado atual**: Renomeado para `.http.spec.ts` (mantém `.spec.ts`), agora é executado normalmente
 
 ## 📡 Endpoints Principais
 

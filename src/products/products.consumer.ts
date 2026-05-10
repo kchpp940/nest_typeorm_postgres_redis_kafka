@@ -1,5 +1,23 @@
 import { Controller, Logger } from '@nestjs/common';
 import { EventPattern, Payload } from '@nestjs/microservices';
+import {
+  logInfo,
+  logError,
+  LogCategory,
+} from '../observability/structured-logger';
+import {
+  runWithRequestContext,
+  getTraceId,
+} from '../observability/request-context';
+import { v4 as uuidv4 } from 'uuid';
+
+interface ProductCreatedEvent {
+  id?: string;
+}
+
+interface ProductUpdatedEvent {
+  id?: string;
+}
 
 interface ProductDeletedEvent {
   id: string;
@@ -11,17 +29,96 @@ export class ProductsConsumer {
 
   @EventPattern('product_created')
   handleProductCreated(@Payload() data: unknown) {
-    this.logger.log(`📢 [KAFKA] Produto Criado: ${JSON.stringify(data)}`);
+    const traceId = uuidv4();
+    runWithRequestContext(() => {
+      const start = Date.now();
+      try {
+        this.logger.log(`📢 [KAFKA] Produto Criado: ${JSON.stringify(data)}`);
+        const event = data as ProductCreatedEvent;
+        logInfo({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          entityId: event.id,
+          topic: 'product_created',
+          duration: Date.now() - start,
+          status: 'success',
+          traceId: getTraceId(),
+        });
+      } catch (error) {
+        logError({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          topic: 'product_created',
+          duration: Date.now() - start,
+          error: error instanceof Error ? error.message : String(error),
+          traceId: getTraceId(),
+        });
+        throw error;
+      }
+    }, traceId);
   }
 
   @EventPattern('product_updated')
   handleProductUpdated(@Payload() data: unknown) {
-    this.logger.log(`📢 [KAFKA] Produto Atualizado: ${JSON.stringify(data)}`);
+    const traceId = uuidv4();
+    runWithRequestContext(() => {
+      const start = Date.now();
+      try {
+        this.logger.log(
+          `📢 [KAFKA] Produto Atualizado: ${JSON.stringify(data)}`,
+        );
+        const event = data as ProductUpdatedEvent;
+        logInfo({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          entityId: event.id,
+          topic: 'product_updated',
+          duration: Date.now() - start,
+          status: 'success',
+          traceId: getTraceId(),
+        });
+      } catch (error) {
+        logError({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          topic: 'product_updated',
+          duration: Date.now() - start,
+          error: error instanceof Error ? error.message : String(error),
+          traceId: getTraceId(),
+        });
+        throw error;
+      }
+    }, traceId);
   }
 
   @EventPattern('product_deleted')
   handleProductDeleted(@Payload() data: unknown) {
-    const event = data as ProductDeletedEvent;
-    this.logger.log(`📢 [KAFKA] Produto Removido - ID: ${event.id}`);
+    const traceId = uuidv4();
+    runWithRequestContext(() => {
+      const start = Date.now();
+      try {
+        const event = data as ProductDeletedEvent;
+        this.logger.log(`📢 [KAFKA] Produto Removido - ID: ${event.id}`);
+        logInfo({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          entityId: event.id,
+          topic: 'product_deleted',
+          duration: Date.now() - start,
+          status: 'success',
+          traceId: getTraceId(),
+        });
+      } catch (error) {
+        logError({
+          category: LogCategory.KAFKA,
+          operation: 'consume',
+          topic: 'product_deleted',
+          duration: Date.now() - start,
+          error: error instanceof Error ? error.message : String(error),
+          traceId: getTraceId(),
+        });
+        throw error;
+      }
+    }, traceId);
   }
 }
