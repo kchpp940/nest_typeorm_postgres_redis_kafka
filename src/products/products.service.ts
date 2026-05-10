@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ClientKafka } from '@nestjs/microservices';
@@ -6,7 +6,6 @@ import { Redis } from 'ioredis';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Product } from './entities/product.entity';
-import { ProductEventBuilder } from './events/product-event.builder';
 
 @Injectable()
 export class ProductsService {
@@ -17,7 +16,6 @@ export class ProductsService {
     private readonly productRepository: Repository<Product>,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     @Inject('KAFKA_SERVICE') private readonly kafkaClient: ClientKafka,
-    private readonly eventBuilder: ProductEventBuilder,
   ) {}
 
   async create(createProductDto: CreateProductDto): Promise<Product> {
@@ -33,11 +31,10 @@ export class ProductsService {
       3600,
     );
 
-    const event = this.eventBuilder.buildCreatedEvent(product);
-    await this.eventBuilder.emitEvent(
-      this.kafkaClient,
-      'product_created',
-      event,
+    // Emite evento Kafka
+    this.kafkaClient.emit('product_created', JSON.stringify(product));
+    this.logger.log(
+      `🚀 [PRODUCER] Evento enviado: product_created para ID ${product.id}`,
     );
 
     return product;
@@ -47,7 +44,7 @@ export class ProductsService {
     // Tenta pegar do Cache
     const cachedProducts = await this.redis.get('products:all');
     if (cachedProducts) {
-      return JSON.parse(cachedProducts) as Product[];
+      return JSON.parse(cachedProducts);
     }
 
     // Se não tem no cache, busca no banco
@@ -62,7 +59,7 @@ export class ProductsService {
   async findOne(id: string): Promise<Product> {
     const cachedProduct = await this.redis.get(`products:${id}`);
     if (cachedProduct) {
-      return JSON.parse(cachedProduct) as Product;
+      return JSON.parse(cachedProduct);
     }
 
     const product = await this.productRepository.findOneBy({ id });
@@ -93,12 +90,8 @@ export class ProductsService {
     await this.redis.del('products:all');
     await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
 
-    const event = this.eventBuilder.buildUpdatedEvent(product);
-    await this.eventBuilder.emitEvent(
-      this.kafkaClient,
-      'product_updated',
-      event,
-    );
+    // Kafka
+    this.kafkaClient.emit('product_updated', JSON.stringify(product));
 
     return product;
   }
@@ -110,11 +103,6 @@ export class ProductsService {
     await this.redis.del('products:all');
     await this.redis.del(`products:${id}`);
 
-    const event = this.eventBuilder.buildDeletedEvent(id);
-    await this.eventBuilder.emitEvent(
-      this.kafkaClient,
-      'product_deleted',
-      event,
-    );
+    this.kafkaClient.emit('product_deleted', { id });
   }
 }
