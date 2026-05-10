@@ -3,36 +3,38 @@ import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { Transport, MicroserviceOptions } from '@nestjs/microservices';
 import { AppModule } from './app.module';
+import { AppConfigService } from './config/config.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const configService = app.get(AppConfigService);
+  const kafkaConfig = configService.getKafkaConfig();
+  const swaggerConfig = configService.getSwaggerConfig();
 
-  // Conectar como Microservice Kafka
   app.connectMicroservice<MicroserviceOptions>({
     transport: Transport.KAFKA,
     options: {
       client: {
-        brokers: [process.env.KAFKA_BROKERS || 'localhost:9092'],
+        brokers: kafkaConfig.brokers,
       },
       consumer: {
-        groupId: 'products-consumer',
+        groupId: kafkaConfig.consumerGroupId,
       },
     },
   });
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 
-  const config = new DocumentBuilder()
-    .setTitle('Products API (NestJS + Postgres + Redis + Kafka)')
-    .setDescription(
-      'API for managing products using NestJS, TypeORM (Postgres), Redis for Caching, and Kafka for Event Streaming.',
-    )
-    .setVersion('1.0')
+  const documentConfig = new DocumentBuilder()
+    .setTitle(swaggerConfig.title)
+    .setDescription(swaggerConfig.description)
+    .setVersion(swaggerConfig.version)
     .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api', app, document);
+  const document = SwaggerModule.createDocument(app, documentConfig);
+  SwaggerModule.setup(swaggerConfig.path, app, document);
 
   await app.startAllMicroservices();
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(configService.getPort());
 }
+
 void bootstrap();

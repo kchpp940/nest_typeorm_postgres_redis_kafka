@@ -1,19 +1,19 @@
-import { Module, Global } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { Module } from '@nestjs/common';
+import { AppConfigService } from '../config/config.service';
 import Redis from 'ioredis';
 
-@Global()
 @Module({
   providers: [
     {
       provide: 'REDIS_CLIENT',
-      useFactory: (configService: ConfigService) => {
+      useFactory: (configService: AppConfigService) => {
+        const redisConfig = configService.getRedisConfig();
         return new Redis({
-          host: configService.get<string>('REDIS_HOST', 'localhost'),
-          port: configService.get<number>('REDIS_PORT', 6379),
+          host: redisConfig.host,
+          port: redisConfig.port,
         });
       },
-      inject: [ConfigService],
+      inject: [AppConfigService],
     },
   ],
   exports: ['REDIS_CLIENT'],

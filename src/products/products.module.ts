@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ClientsModule, Transport } from '@nestjs/microservices';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { AppConfigService } from '../config/config.service';
 import { ProductsService } from './products.service';
 import { ProductsController } from './products.controller';
 import { ProductsConsumer } from './products.consumer';
@@ -13,21 +13,22 @@ import { Product } from './entities/product.entity';
     ClientsModule.registerAsync([
       {
         name: 'KAFKA_SERVICE',
-        imports: [ConfigModule],
-        useFactory: (configService: ConfigService) => ({
-          transport: Transport.KAFKA,
-          options: {
-            client: {
-              brokers: [
-                configService.get<string>('KAFKA_BROKERS', 'localhost:9092'),
-              ],
+        imports: [],
+        useFactory: (configService: AppConfigService) => {
+          const kafkaConfig = configService.getKafkaConfig();
+          return {
+            transport: Transport.KAFKA,
+            options: {
+              client: {
+                brokers: kafkaConfig.brokers,
+              },
+              consumer: {
+                groupId: kafkaConfig.consumerGroupId,
+              },
             },
-            consumer: {
-              groupId: 'products-group',
-            },
-          },
-        }),
-        inject: [ConfigService],
+          };
+        },
+        inject: [AppConfigService],
       },
     ]),
   ],

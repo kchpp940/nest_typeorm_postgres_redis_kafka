@@ -1,8 +1,9 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { AppConfigModule } from './config/config.module';
+import { AppConfigService } from './config/config.service';
 import { RedisModule } from './redis/redis.module';
 import { ProductsModule } from './products/products.module';
 import { Product } from './products/entities/product.entity';
@@ -10,27 +11,36 @@ import { HealthModule } from './health/health.module';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
-    // Rate Limiting: Max 10 requests per 60 seconds per IP
-    ThrottlerModule.forRoot([
-      {
-        ttl: 60000, // por minuto
-        limit: 10, // limite de requisicoes GLOBAL por IP de origem
+    AppConfigModule,
+    ThrottlerModule.forRootAsync({
+      imports: [AppConfigModule],
+      useFactory: (configService: AppConfigService) => {
+        const throttlerConfig = configService.getThrottlerConfig();
+        return [
+          {
+            ttl: throttlerConfig.ttl,
+            limit: throttlerConfig.limit,
+          },
+        ];
       },
-    ]),
+      inject: [AppConfigService],
+    }),
     TypeOrmModule.forRootAsync({
-      imports: [ConfigModule],
-      useFactory: (configService: ConfigService) => ({
-        type: 'postgres',
-        host: configService.get<string>('DB_HOST'),
-        port: configService.get<number>('DB_PORT'),
-        username: configService.get<string>('DB_USERNAME'),
-        password: configService.get<string>('DB_PASSWORD'),
-        database: configService.get<string>('DB_DATABASE'),
-        entities: [Product],
-        synchronize: true, // Use apenas em desenvolvimento
-      }),
-      inject: [ConfigService],
+      imports: [AppConfigModule],
+      useFactory: (configService: AppConfigService) => {
+        const dbConfig = configService.getDatabaseConfig();
+        return {
+          type: 'postgres',
+          host: dbConfig.host,
+          port: dbConfig.port,
+          username: dbConfig.username,
+          password: dbConfig.password,
+          database: dbConfig.database,
+          entities: [Product],
+          synchronize: !configService.isProduction(),
+        };
+      },
+      inject: [AppConfigService],
     }),
     RedisModule,
     ProductsModule,
