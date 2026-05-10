@@ -7,6 +7,7 @@ import { ProductsService } from './products.service';
 import { ProductCacheService } from './product-cache.service';
 import { ProductsController } from './products.controller';
 import { Product } from './entities/product.entity';
+import { ProductEventPublisher } from './events/product-event.publisher';
 
 describe('ProductsController (Integration)', () => {
   let app: INestApplication<App>;
@@ -27,7 +28,9 @@ describe('ProductsController (Integration)', () => {
   const mockCacheInvalidateProductAndAll = jest.fn();
   const mockCacheRefreshProduct = jest.fn();
 
-  const mockKafkaEmit = jest.fn();
+  const mockPublishProductCreated = jest.fn();
+  const mockPublishProductUpdated = jest.fn();
+  const mockPublishProductDeleted = jest.fn();
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -59,9 +62,11 @@ describe('ProductsController (Integration)', () => {
           },
         },
         {
-          provide: 'KAFKA_SERVICE',
+          provide: ProductEventPublisher,
           useValue: {
-            emit: mockKafkaEmit,
+            publishProductCreated: mockPublishProductCreated,
+            publishProductUpdated: mockPublishProductUpdated,
+            publishProductDeleted: mockPublishProductDeleted,
           },
         },
       ],
@@ -226,10 +231,7 @@ describe('ProductsController (Integration)', () => {
       expect(body.id).toBe('1');
       expect(body.name).toBe('New Product');
       expect(mockCacheRefreshProduct).toHaveBeenCalledWith(createdProduct);
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
-        'product_created',
-        JSON.stringify(createdProduct),
-      );
+      expect(mockPublishProductCreated).toHaveBeenCalledWith(createdProduct);
     });
   });
 
@@ -258,10 +260,7 @@ describe('ProductsController (Integration)', () => {
       const body = response.body as { name: string };
       expect(body.name).toBe('Updated Name');
       expect(mockCacheRefreshProduct).toHaveBeenCalledWith(updatedProduct);
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
-        'product_updated',
-        JSON.stringify(updatedProduct),
-      );
+      expect(mockPublishProductUpdated).toHaveBeenCalledWith(updatedProduct);
     });
 
     it('should return 404 when updating non-existent product', async () => {
@@ -295,9 +294,7 @@ describe('ProductsController (Integration)', () => {
       await request(app.getHttpServer()).delete('/products/1').expect(200);
 
       expect(mockCacheInvalidateProductAndAll).toHaveBeenCalledWith('1');
-      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
-        id: '1',
-      });
+      expect(mockPublishProductDeleted).toHaveBeenCalledWith('1');
     });
 
     it('should return 404 when deleting non-existent product', async () => {
@@ -310,7 +307,7 @@ describe('ProductsController (Integration)', () => {
 
       const body = response.body as { message: string };
       expect(body.message).toBe('Product with ID non-existent not found');
-      expect(mockKafkaEmit).not.toHaveBeenCalled();
+      expect(mockPublishProductDeleted).not.toHaveBeenCalled();
     });
   });
 });

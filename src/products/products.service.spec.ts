@@ -4,6 +4,7 @@ import { NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { ProductCacheService } from './product-cache.service';
 import { Product } from './entities/product.entity';
+import { ProductEventPublisher } from './events/product-event.publisher';
 
 describe('ProductsService', () => {
   let service: ProductsService;
@@ -24,7 +25,9 @@ describe('ProductsService', () => {
   const mockCacheInvalidateProductAndAll = jest.fn();
   const mockCacheRefreshProduct = jest.fn();
 
-  const mockKafkaEmit = jest.fn();
+  const mockPublishProductCreated = jest.fn();
+  const mockPublishProductUpdated = jest.fn();
+  const mockPublishProductDeleted = jest.fn();
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -55,9 +58,11 @@ describe('ProductsService', () => {
           },
         },
         {
-          provide: 'KAFKA_SERVICE',
+          provide: ProductEventPublisher,
           useValue: {
-            emit: mockKafkaEmit,
+            publishProductCreated: mockPublishProductCreated,
+            publishProductUpdated: mockPublishProductUpdated,
+            publishProductDeleted: mockPublishProductDeleted,
           },
         },
       ],
@@ -97,10 +102,7 @@ describe('ProductsService', () => {
       expect(mockCreate).toHaveBeenCalledWith(createDto);
       expect(mockSave).toHaveBeenCalledWith(createdProduct);
       expect(mockCacheRefreshProduct).toHaveBeenCalledWith(createdProduct);
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
-        'product_created',
-        JSON.stringify(createdProduct),
-      );
+      expect(mockPublishProductCreated).toHaveBeenCalledWith(createdProduct);
     });
   });
 
@@ -197,10 +199,7 @@ describe('ProductsService', () => {
         ...updateDto,
       });
       expect(mockCacheRefreshProduct).toHaveBeenCalledWith(updatedProduct);
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
-        'product_updated',
-        JSON.stringify(updatedProduct),
-      );
+      expect(mockPublishProductUpdated).toHaveBeenCalledWith(updatedProduct);
     });
 
     it('should throw NotFoundException when updating non-existent product', async () => {
@@ -226,9 +225,7 @@ describe('ProductsService', () => {
       await service.remove('1');
 
       expect(mockCacheInvalidateProductAndAll).toHaveBeenCalledWith('1');
-      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
-        id: '1',
-      });
+      expect(mockPublishProductDeleted).toHaveBeenCalledWith('1');
     });
 
     it('should throw NotFoundException when removing non-existent product', async () => {

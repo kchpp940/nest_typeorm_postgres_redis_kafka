@@ -1,11 +1,11 @@
-import { Inject, Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ClientKafka } from '@nestjs/microservices';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Product } from './entities/product.entity';
 import { ProductCacheService } from './product-cache.service';
+import { ProductEventPublisher } from './events/product-event.publisher';
 
 @Injectable()
 export class ProductsService {
@@ -15,7 +15,7 @@ export class ProductsService {
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
     private readonly productCacheService: ProductCacheService,
-    @Inject('KAFKA_SERVICE') private readonly kafkaClient: ClientKafka,
+    private readonly eventPublisher: ProductEventPublisher,
   ) {}
 
   async create(createProductDto: CreateProductDto): Promise<Product> {
@@ -24,10 +24,7 @@ export class ProductsService {
 
     await this.productCacheService.refreshProduct(product);
 
-    this.kafkaClient.emit('product_created', JSON.stringify(product));
-    this.logger.log(
-      `🚀 [PRODUCER] Evento enviado: product_created para ID ${product.id}`,
-    );
+    this.eventPublisher.publishProductCreated(product);
 
     return product;
   }
@@ -75,7 +72,7 @@ export class ProductsService {
     await this.productRepository.save(product);
     await this.productCacheService.refreshProduct(product);
 
-    this.kafkaClient.emit('product_updated', JSON.stringify(product));
+    this.eventPublisher.publishProductUpdated(product);
 
     return product;
   }
@@ -86,6 +83,6 @@ export class ProductsService {
 
     await this.productCacheService.invalidateProductAndAll(id);
 
-    this.kafkaClient.emit('product_deleted', { id });
+    this.eventPublisher.publishProductDeleted(id);
   }
 }
