@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { Product } from './entities/product.entity';
+import { ProductNameConflictException } from './exceptions/product-name-conflict.exception';
 
 describe('ProductsService', () => {
   let service: ProductsService;
@@ -13,6 +14,10 @@ describe('ProductsService', () => {
   const mockSave = jest.fn();
   const mockPreload = jest.fn();
   const mockSoftDelete = jest.fn();
+  const mockCreateQueryBuilder = jest.fn();
+  const mockWhere = jest.fn();
+  const mockAndWhere = jest.fn();
+  const mockGetOne = jest.fn();
 
   const mockRedisGet = jest.fn();
   const mockRedisSet = jest.fn();
@@ -34,6 +39,7 @@ describe('ProductsService', () => {
             save: mockSave,
             preload: mockPreload,
             softDelete: mockSoftDelete,
+            createQueryBuilder: mockCreateQueryBuilder,
           },
         },
         {
@@ -59,6 +65,12 @@ describe('ProductsService', () => {
 
     mockRedisScan.mockResolvedValue(['0', []] as [string, string[]]);
     mockRedisGet.mockResolvedValue(null);
+
+    mockCreateQueryBuilder.mockReturnValue({
+      where: mockWhere.mockReturnThis(),
+      andWhere: mockAndWhere.mockReturnThis(),
+      getOne: mockGetOne.mockResolvedValue(null),
+    });
   });
 
   it('should be defined', () => {
@@ -492,6 +504,163 @@ describe('ProductsService', () => {
       expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
       expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
         id: '1',
+      });
+    });
+  });
+
+  describe('product name uniqueness constraint', () => {
+    describe('create', () => {
+      it('should throw ProductNameConflictException when creating product with duplicate name', async () => {
+        const createDto = {
+          name: 'Existing Product',
+          description: 'Test',
+          price: 100,
+          stock: 10,
+        };
+        const existingProduct = {
+          id: 'existing-id',
+          name: 'Existing Product',
+          deletedAt: null,
+        } as Product;
+
+        mockGetOne.mockResolvedValue(existingProduct);
+
+        await expect(service.create(createDto)).rejects.toThrow(
+          ProductNameConflictException,
+        );
+        await expect(service.create(createDto)).rejects.toThrow(
+          'Product name "Existing Product" already exists',
+        );
+        expect(mockCreate).not.toHaveBeenCalled();
+        expect(mockSave).not.toHaveBeenCalled();
+      });
+
+      it('should allow creating product with name of soft-deleted product', async () => {
+        const createDto = {
+          name: 'Deleted Product',
+          description: 'Test',
+          price: 100,
+          stock: 10,
+        };
+        const createdProduct = {
+          id: 'new-id',
+          ...createDto,
+          deletedAt: null,
+        } as Product;
+
+        mockGetOne.mockResolvedValue(null);
+        mockCreate.mockReturnValue(createdProduct);
+        mockSave.mockResolvedValue(createdProduct);
+
+        const result = await service.create(createDto);
+
+        expect(result).toEqual(createdProduct);
+        expect(mockCreate).toHaveBeenCalledWith(createDto);
+        expect(mockSave).toHaveBeenCalledWith(createdProduct);
+      });
+
+      it('should not count soft-deleted products as name conflict in checkNameConflict query', async () => {
+        const createDto = {
+          name: 'Same Name',
+          description: 'Test',
+          price: 100,
+          stock: 10,
+        };
+        const createdProduct = {
+          id: 'new-id',
+          ...createDto,
+          deletedAt: null,
+        } as Product;
+
+        mockGetOne.mockResolvedValue(null);
+        mockCreate.mockReturnValue(createdProduct);
+        mockSave.mockResolvedValue(createdProduct);
+
+        const result = await service.create(createDto);
+
+        expect(result).toEqual(createdProduct);
+        expect(mockAndWhere).toHaveBeenCalledWith('product.deletedAt IS NULL');
+      });
+    });
+
+    describe('update', () => {
+      it('should allow keeping the same name when updating', async () => {
+        const updateDto = { description: 'Updated Description' };
+        const existingProduct = {
+          id: '1',
+          name: 'Original Name',
+          description: 'Original',
+          price: 100,
+          stock: 10,
+          deletedAt: null,
+        } as Product;
+        const updatedProduct = {
+          ...existingProduct,
+          description: 'Updated Description',
+        } as Product;
+
+        mockFindOne.mockResolvedValue(existingProduct);
+        mockPreload.mockResolvedValue(updatedProduct);
+        mockSave.mockResolvedValue(updatedProduct);
+
+        const result = await service.update('1', updateDto);
+
+        expect(result).toEqual(updatedProduct);
+        expect(mockCreateQueryBuilder).not.toHaveBeenCalled();
+      });
+
+      it('should allow updating to a name that was previously deleted', async () => {
+        const updateDto = { name: 'Deleted Product Name' };
+        const existingProduct = {
+          id: '1',
+          name: 'Original Name',
+          description: 'Test',
+          price: 100,
+          stock: 10,
+          deletedAt: null,
+        } as Product;
+        const updatedProduct = {
+          ...existingProduct,
+          name: 'Deleted Product Name',
+        } as Product;
+
+        mockFindOne.mockResolvedValue(existingProduct);
+        mockGetOne.mockResolvedValue(null);
+        mockPreload.mockResolvedValue(updatedProduct);
+        mockSave.mockResolvedValue(updatedProduct);
+
+        const result = await service.update('1', updateDto);
+
+        expect(result).toEqual(updatedProduct);
+      });
+
+      it('should throw ProductNameConflictException when updating to existing product name', async () => {
+        const updateDto = { name: 'Existing Product' };
+        const existingProduct = {
+          id: '1',
+          name: 'Original Name',
+          description: 'Test',
+          price: 100,
+          stock: 10,
+          deletedAt: null,
+        } as Product;
+        const conflictProduct = {
+          id: '2',
+          name: 'Existing Product',
+          deletedAt: null,
+        } as Product;
+
+        mockFindOne.mockResolvedValue(existingProduct);
+        mockGetOne.mockResolvedValue(conflictProduct);
+
+        await expect(service.update('1', updateDto)).rejects.toThrow(
+          ProductNameConflictException,
+        );
+        await expect(service.update('1', updateDto)).rejects.toThrow(
+          'Product name "Existing Product" already exists',
+        );
+        expect(mockPreload).not.toHaveBeenCalled();
+        expect(mockSave).not.toHaveBeenCalled();
       });
     });
   });

@@ -6,6 +6,7 @@ import { Redis } from 'ioredis';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Product } from './entities/product.entity';
+import { ProductNameConflictException } from './exceptions/product-name-conflict.exception';
 
 @Injectable()
 export class ProductsService {
@@ -43,7 +44,24 @@ export class ProductsService {
     }
   }
 
+  private async checkNameConflict(
+    name: string,
+    excludeId?: string,
+  ): Promise<void> {
+    const existingProduct = await this.productRepository
+      .createQueryBuilder('product')
+      .where('product.name = :name', { name })
+      .andWhere('product.deletedAt IS NULL')
+      .getOne();
+
+    if (existingProduct && existingProduct.id !== excludeId) {
+      throw new ProductNameConflictException(name);
+    }
+  }
+
   async create(createProductDto: CreateProductDto): Promise<Product> {
+    await this.checkNameConflict(createProductDto.name);
+
     const product = this.productRepository.create(createProductDto);
     await this.productRepository.save(product);
 
@@ -110,6 +128,13 @@ export class ProductsService {
     });
     if (!existingProduct) {
       throw new NotFoundException(`Product with ID ${id} not found`);
+    }
+
+    if (
+      updateProductDto.name &&
+      updateProductDto.name !== existingProduct.name
+    ) {
+      await this.checkNameConflict(updateProductDto.name, id);
     }
 
     const product = await this.productRepository.preload({
