@@ -1,51 +1,81 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { ClientKafka } from '@nestjs/microservices';
+import { Redis } from 'ioredis';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
 import { Product } from './entities/product.entity';
-import { ProductRepository } from './product.repository';
-import { ProductCacheService } from './product-cache.service';
-import { ProductEventPublisher } from './product-event.publisher';
 
 @Injectable()
 export class ProductsService {
   private readonly logger = new Logger(ProductsService.name);
 
   constructor(
-    private readonly productRepository: ProductRepository,
-    private readonly productCacheService: ProductCacheService,
-    private readonly productEventPublisher: ProductEventPublisher,
+    @InjectRepository(Product)
+    private readonly productRepository: Repository<Product>,
+    @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    @Inject('KAFKA_SERVICE') private readonly kafkaClient: ClientKafka,
   ) {}
 
   async create(createProductDto: CreateProductDto): Promise<Product> {
-    const product = await this.productRepository.create(createProductDto);
+    const product = this.productRepository.create(createProductDto);
+    await this.productRepository.save(product);
 
-    await this.handlePostCreateCache(product);
-    this.productEventPublisher.publishCreated(product);
+    // Invalida cache de lista e seta cache individual (Write-Through/Write-Behind pattern simplificado)
+    await this.redis.del('products:all');
+    await this.redis.set(
+      `products:${product.id}`,
+      JSON.stringify(product),
+      'EX',
+      3600,
+    );
+
+    // Emite evento Kafka
+    this.kafkaClient.emit('product_created', JSON.stringify(product));
+    this.logger.log(
+      `🚀 [PRODUCER] Evento enviado: product_created para ID ${product.id}`,
+    );
 
     return product;
   }
 
   async findAll(): Promise<Product[]> {
-    const cached = await this.productCacheService.getAllProducts();
-    if (cached) {
-      return cached;
+    // Tenta pegar do Cache
+    const cachedProducts = await this.redis.get('products:all');
+    if (cachedProducts) {
+      return JSON.parse(cachedProducts) as Product[];
     }
 
-    const products = await this.productRepository.findAll();
-    await this.productCacheService.setAllProducts(products);
+    // Se não tem no cache, busca no banco
+    const products = await this.productRepository.find();
+
+    // Salva no cache por 1 hora
+    await this.redis.set('products:all', JSON.stringify(products), 'EX', 3600);
 
     return products;
   }
 
   async findOne(id: string): Promise<Product> {
-    const cached = await this.productCacheService.getProduct(id);
-    if (cached) {
-      return cached;
+    const cachedProduct = await this.redis.get(`products:${id}`);
+    if (cachedProduct) {
+      return JSON.parse(cachedProduct) as Product;
     }
 
-    const product = await this.productRepository.findOneOrThrow(id);
-    await this.productCacheService.setProduct(product);
+    const product = await this.productRepository.findOneBy({ id });
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
+    }
 
+    await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
+    return product;
+  }
+
+  private async findOneFromDb(id: string): Promise<Product> {
+    const product = await this.productRepository.findOneBy({ id });
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
+    }
     return product;
   }
 
@@ -53,32 +83,34 @@ export class ProductsService {
     id: string,
     updateProductDto: UpdateProductDto,
   ): Promise<Product> {
-    const product = await this.productRepository.update(id, updateProductDto);
+    const product = await this.productRepository.preload({
+      id,
+      ...updateProductDto,
+    }); // preload verifica se o item existe
 
-    await this.handlePostUpdateCache(product);
-    this.productEventPublisher.publishUpdated(product);
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
+    }
+
+    await this.productRepository.save(product);
+
+    // Invalida/Atualiza Cache
+    await this.redis.del('products:all');
+    await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
+
+    // Kafka
+    this.kafkaClient.emit('product_updated', JSON.stringify(product));
 
     return product;
   }
 
   async remove(id: string): Promise<void> {
-    const product = await this.findOne(id);
+    const product = await this.findOneFromDb(id); // Garante que existe no banco de dados
     await this.productRepository.remove(product);
 
-    await this.handlePostRemoveCache(id);
-    this.productEventPublisher.publishDeleted(id);
-  }
+    await this.redis.del('products:all');
+    await this.redis.del(`products:${id}`);
 
-  private async handlePostCreateCache(product: Product): Promise<void> {
-    await this.productCacheService.invalidateAllProducts();
-    await this.productCacheService.setProduct(product);
-  }
-
-  private async handlePostUpdateCache(product: Product): Promise<void> {
-    await this.productCacheService.refreshProduct(product);
-  }
-
-  private async handlePostRemoveCache(id: string): Promise<void> {
-    await this.productCacheService.invalidateProductAndAll(id);
+    this.kafkaClient.emit('product_deleted', { id });
   }
 }
