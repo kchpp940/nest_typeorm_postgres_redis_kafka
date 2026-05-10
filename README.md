@@ -4,7 +4,7 @@
 
 # Products API (NestJS + TypeORM + Redis + Kafka)
 
-API RESTful para gerenciamento de produtos desenvolvida com **NestJS**. O projeto utiliza **PostgreSQL** para persistência principal, **Redis** para cache (estratégia Write-Through) e **Kafka** para emissão de eventos de domínio.
+API RESTful para gerenciamento de produtos desenvolvida com **NestJS**. O projeto utiliza **PostgreSQL** para persistência principal, **Redis** para cache e **Kafka** para emissão de eventos de domínio.
 
 ## 🚀 Tecnologias
 
@@ -80,36 +80,6 @@ Caso o limite seja excedido, a API retorna:
    node scripts/create-db.js
    ```
 
-### ⚠️ Sincronização de Schema (Soft Delete)
-
-Este projeto usa `@DeleteDateColumn()` do TypeORM para implementar **soft delete**. O campo `deletedAt` é gerenciado automaticamente:
-
-- **Ambiente de Desenvolvimento:** O projeto usa `synchronize: true` (definido no `AppModule`). O TypeORM criará automaticamente a coluna `deletedAt` na tabela `product` ao iniciar a aplicação.
-- **Ambiente de Produção:** `synchronize: true` **NÃO DEVE** ser usado em produção. Para implantar em produção, você **DEVE** criar e executar uma migration TypeORM para adicionar a coluna `deletedAt` ao banco de dados existente.
-
-**Exemplo de migration (referência):**
-```typescript
-import { MigrationInterface, QueryRunner, TableColumn } from 'typeorm';
-
-export class AddDeletedAtToProduct1234567890123 implements MigrationInterface {
-  public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.addColumn(
-      'product',
-      new TableColumn({
-        name: 'deletedAt',
-        type: 'timestamp',
-        isNullable: true,
-        default: null,
-      }),
-    );
-  }
-
-  public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.dropColumn('product', 'deletedAt');
-  }
-}
-```
-
 ## ▶️ Execução
 
 **Modo de Desenvolvimento:**
@@ -146,6 +116,39 @@ npm run test
 - `GET /products/:id`: Detalhes de um produto.
 - `PATCH /products/:id`: Atualiza um produto.
 - `DELETE /products/:id`: Remove um produto.
+
+## 🏗️ Arquitetura e Fronteiras de Engenharia
+
+### Camadas e Responsabilidades
+
+| Camada | Componente | Responsabilidade |
+|--------|-----------|-----------------|
+| Controller | `ProductsController` | Recebe requisições HTTP, valida entrada (via DTO), delega para o Service |
+| Service | `ProductsService` | Orquestra a lógica de negócio, coordena DB, Redis e Kafka |
+| Persistência | TypeORM Repository | Operações de banco de dados (PostgreSQL) |
+| Cache | Redis (via `ProductCacheService`) | Cache de leitura e invalidação |
+| Eventos | Kafka | Emissão de eventos de domínio |
+
+### Detalhes Técnicos
+
+**Produto (`Product` Entity):**
+- Campos: `id` (UUID), `name`, `description`, `price` (decimal), `stock` (int), `createdAt`, `updatedAt`
+- **Não implementa soft delete** - a exclusão é física (`repository.remove`)
+
+**Cache Strategy:**
+- Chaves fixas:
+  - `products:all` - Cache da lista completa de produtos
+  - `products:${id}` - Cache de produto individual
+- TTL: 1 hora (3600 segundos)
+- Invalidação:
+  - Create: Remove `products:all`, adiciona `products:${id}`
+  - Update: Remove `products:all`, atualiza `products:${id}`
+  - Delete: Remove `products:all` e `products:${id}`
+
+**Eventos Kafka:**
+- `product_created` - Quando um produto é criado
+- `product_updated` - Quando um produto é atualizado
+- `product_deleted` - Quando um produto é removido
 
 ## 🐳 Docker (Opcional - Aplicação completa)
 
