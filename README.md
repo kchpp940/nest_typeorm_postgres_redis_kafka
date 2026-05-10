@@ -4,7 +4,7 @@
 
 # Products API (NestJS + TypeORM + Redis + Kafka)
 
-API RESTful para gerenciamento de produtos desenvolvida com **NestJS**. O projeto utiliza **PostgreSQL** para persistência principal, **Redis** para cache e **Kafka** para emissão de eventos de domínio.
+API RESTful para gerenciamento de produtos desenvolvida com **NestJS**. O projeto utiliza **PostgreSQL** para persistência principal, **Redis** para cache (estratégia Write-Through) e **Kafka** para emissão de eventos de domínio.
 
 ## 🚀 Tecnologias
 
@@ -80,6 +80,36 @@ Caso o limite seja excedido, a API retorna:
    node scripts/create-db.js
    ```
 
+### ⚠️ Sincronização de Schema (Soft Delete)
+
+Este projeto usa `@DeleteDateColumn()` do TypeORM para implementar **soft delete**. O campo `deletedAt` é gerenciado automaticamente:
+
+- **Ambiente de Desenvolvimento:** O projeto usa `synchronize: true` (definido no `AppModule`). O TypeORM criará automaticamente a coluna `deletedAt` na tabela `product` ao iniciar a aplicação.
+- **Ambiente de Produção:** `synchronize: true` **NÃO DEVE** ser usado em produção. Para implantar em produção, você **DEVE** criar e executar uma migration TypeORM para adicionar a coluna `deletedAt` ao banco de dados existente.
+
+**Exemplo de migration (referência):**
+```typescript
+import { MigrationInterface, QueryRunner, TableColumn } from 'typeorm';
+
+export class AddDeletedAtToProduct1234567890123 implements MigrationInterface {
+  public async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.addColumn(
+      'product',
+      new TableColumn({
+        name: 'deletedAt',
+        type: 'timestamp',
+        isNullable: true,
+        default: null,
+      }),
+    );
+  }
+
+  public async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.dropColumn('product', 'deletedAt');
+  }
+}
+```
+
 ## ▶️ Execução
 
 **Modo de Desenvolvimento:**
@@ -102,12 +132,43 @@ A documentação interativa (Swagger) está disponível em:
 Verifique o status de todos os serviços (Banco, Redis, Kafka) em:
 👉 **http://localhost:3000/health**
 
-## 🧪 Testes
+## 🧪 Verificação e Qualidade
 
-**Testes Unitários:**
+### Scripts Disponíveis
+
+| Comando | Descrição |
+|---------|-----------|
+| `npm run lint` | Verificação de código com auto-correção |
+| `npm run lint:ci` | Verificação de código (CI friendly, sem auto-correção) |
+| `npm run lint:fix` | Verificação de código com auto-correção |
+| `npm test` | Executa testes unitários e HTTP specs |
+| `npm run test:ci` | Executa testes (CI friendly: sem cache, runInBand) |
+| `npm run test:cov` | Executa testes com relatório de cobertura |
+| `npm run build` | Compila o projeto |
+| `npm run check` | **Fluxo completo de verificação**: lint:ci → test:ci → build |
+
+### Fluxo Completo de Verificação Local
 ```bash
-npm run test
+npm run check
 ```
+
+### Notas sobre Testes
+
+1. **Sobre Testes E2E**
+   - **Estado atual**: O projeto não possui testes E2E válidos
+   - **Motivo**: Todos os módulos (`TypeOrmModule`, `RedisModule`, `ProductsModule` com Kafka) dependem de serviços externos (PostgreSQL, Redis, Kafka)
+   - **Consequência**: Não há cenários de teste E2E que possam ser executados de forma estável sem dependências externas
+   - **Histórico**: O arquivo `test/app.e2e-spec.ts` original foi removido pois testava a rota `/` que não existe no `AppModule`
+
+2. **ProductCacheService e seus testes - Removidos**
+   - **Motivo**: `ProductCacheService` existia mas não era registrado em nenhum módulo, nem injetado em `ProductsService`
+   - **Consequência**: Era código morto; os testes verificavam comportamento que nunca era executado
+   - **Alternativa**: O cache é gerenciado diretamente no `ProductsService` via `@Inject('REDIS_CLIENT')`
+
+3. **products.controller.int.spec.ts → Renomeado para products.controller.http.spec.ts**
+   - **Motivo**: A extensão `.int.spec.ts` não correspondia ao padrão `testRegex: ".*\\.spec\\.ts$"` do Jest
+   - **Consequência**: O teste válido não era executado pelo `npm test`
+   - **Estado atual**: Renomeado para `.http.spec.ts` (mantém `.spec.ts`), agora é executado normalmente
 
 ## 📡 Endpoints Principais
 
@@ -116,39 +177,6 @@ npm run test
 - `GET /products/:id`: Detalhes de um produto.
 - `PATCH /products/:id`: Atualiza um produto.
 - `DELETE /products/:id`: Remove um produto.
-
-## 🏗️ Arquitetura e Fronteiras de Engenharia
-
-### Camadas e Responsabilidades
-
-| Camada | Componente | Responsabilidade |
-|--------|-----------|-----------------|
-| Controller | `ProductsController` | Recebe requisições HTTP, valida entrada (via DTO), delega para o Service |
-| Service | `ProductsService` | Orquestra a lógica de negócio, coordena DB, Redis e Kafka |
-| Persistência | TypeORM Repository | Operações de banco de dados (PostgreSQL) |
-| Cache | Redis (via `ProductCacheService`) | Cache de leitura e invalidação |
-| Eventos | Kafka | Emissão de eventos de domínio |
-
-### Detalhes Técnicos
-
-**Produto (`Product` Entity):**
-- Campos: `id` (UUID), `name`, `description`, `price` (decimal), `stock` (int), `createdAt`, `updatedAt`
-- **Não implementa soft delete** - a exclusão é física (`repository.remove`)
-
-**Cache Strategy:**
-- Chaves fixas:
-  - `products:all` - Cache da lista completa de produtos
-  - `products:${id}` - Cache de produto individual
-- TTL: 1 hora (3600 segundos)
-- Invalidação:
-  - Create: Remove `products:all`, adiciona `products:${id}`
-  - Update: Remove `products:all`, atualiza `products:${id}`
-  - Delete: Remove `products:all` e `products:${id}`
-
-**Eventos Kafka:**
-- `product_created` - Quando um produto é criado
-- `product_updated` - Quando um produto é atualizado
-- `product_deleted` - Quando um produto é removido
 
 ## 🐳 Docker (Opcional - Aplicação completa)
 

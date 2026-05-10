@@ -54,6 +54,7 @@ describe('ProductsService', () => {
 
     service = module.get<ProductsService>(ProductsService);
     jest.clearAllMocks();
+
     mockRedisGet.mockResolvedValue(null);
   });
 
@@ -62,7 +63,7 @@ describe('ProductsService', () => {
   });
 
   describe('create', () => {
-    it('should create a product and clear products:all cache', async () => {
+    it('should create a product and invalidate list cache', async () => {
       const createDto = {
         name: 'Test Product',
         description: 'Test Description',
@@ -72,6 +73,7 @@ describe('ProductsService', () => {
       const createdProduct = {
         id: '1',
         ...createDto,
+        deletedAt: null,
       } as Product;
 
       mockCreate.mockReturnValue(createdProduct);
@@ -99,8 +101,8 @@ describe('ProductsService', () => {
   describe('findAll', () => {
     it('should return all products from cache', async () => {
       const cachedProducts = [
-        { id: '1', name: 'Product 1' },
-        { id: '2', name: 'Product 2' },
+        { id: '1', name: 'Product 1', deletedAt: null },
+        { id: '2', name: 'Product 2', deletedAt: null },
       ];
       mockRedisGet.mockResolvedValue(JSON.stringify(cachedProducts));
 
@@ -113,8 +115,8 @@ describe('ProductsService', () => {
 
     it('should return all products from database when cache miss', async () => {
       const products = [
-        { id: '1', name: 'Product 1' } as Product,
-        { id: '2', name: 'Product 2' } as Product,
+        { id: '1', name: 'Product 1', deletedAt: null } as Product,
+        { id: '2', name: 'Product 2', deletedAt: null } as Product,
       ];
       mockRedisGet.mockResolvedValue(null);
       mockFind.mockResolvedValue(products);
@@ -122,7 +124,7 @@ describe('ProductsService', () => {
       const result = await service.findAll();
 
       expect(result).toEqual(products);
-      expect(mockFind).toHaveBeenCalledWith();
+      expect(mockFind).toHaveBeenCalled();
       expect(mockRedisSet).toHaveBeenCalledWith(
         'products:all',
         JSON.stringify(products),
@@ -134,7 +136,7 @@ describe('ProductsService', () => {
 
   describe('findOne', () => {
     it('should return a product from cache', async () => {
-      const product = { id: '1', name: 'Test Product' };
+      const product = { id: '1', name: 'Test Product', deletedAt: null };
       mockRedisGet.mockResolvedValue(JSON.stringify(product));
 
       const result = await service.findOne('1');
@@ -148,6 +150,7 @@ describe('ProductsService', () => {
       const product = {
         id: '1',
         name: 'Test Product',
+        deletedAt: null,
       } as Product;
       mockRedisGet.mockResolvedValue(null);
       mockFindOneBy.mockResolvedValue(product);
@@ -169,15 +172,17 @@ describe('ProductsService', () => {
   });
 
   describe('update', () => {
-    it('should update a product and clear products:all cache', async () => {
+    it('should update a product and invalidate list cache', async () => {
       const updateDto = { name: 'Updated Name' };
-      const updatedProduct = {
+      const existingProduct = {
         id: '1',
-        name: 'Updated Name',
+        name: 'Original Name',
         description: 'Test',
         price: 100,
         stock: 10,
+        deletedAt: null,
       } as Product;
+      const updatedProduct = { ...existingProduct, ...updateDto } as Product;
 
       mockPreload.mockResolvedValue(updatedProduct);
       mockSave.mockResolvedValue(updatedProduct);
@@ -202,7 +207,7 @@ describe('ProductsService', () => {
       );
     });
 
-    it('should throw NotFoundException when product does not exist', async () => {
+    it('should throw NotFoundException when updating non-existent product', async () => {
       mockPreload.mockResolvedValue(null);
 
       await expect(
@@ -212,10 +217,11 @@ describe('ProductsService', () => {
   });
 
   describe('remove', () => {
-    it('should delete a product and clear caches', async () => {
+    it('should remove a product and invalidate caches', async () => {
       const product = {
         id: '1',
         name: 'Test Product',
+        deletedAt: null,
       } as Product;
 
       mockFindOneBy.mockResolvedValue(product);

@@ -22,6 +22,7 @@ export class ProductsService {
     const product = this.productRepository.create(createProductDto);
     await this.productRepository.save(product);
 
+    // Invalida cache de lista e seta cache individual (Write-Through/Write-Behind pattern simplificado)
     await this.redis.del('products:all');
     await this.redis.set(
       `products:${product.id}`,
@@ -30,6 +31,7 @@ export class ProductsService {
       3600,
     );
 
+    // Emite evento Kafka
     this.kafkaClient.emit('product_created', JSON.stringify(product));
     this.logger.log(
       `🚀 [PRODUCER] Evento enviado: product_created para ID ${product.id}`,
@@ -44,8 +46,10 @@ export class ProductsService {
       return JSON.parse(cachedProducts) as Product[];
     }
 
+    // Se não tem no cache, busca no banco
     const products = await this.productRepository.find();
 
+    // Salva no cache por 1 hora
     await this.redis.set('products:all', JSON.stringify(products), 'EX', 3600);
 
     return products;
@@ -73,7 +77,7 @@ export class ProductsService {
     const product = await this.productRepository.preload({
       id,
       ...updateProductDto,
-    });
+    }); // preload verifica se o item existe
 
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found`);
@@ -81,16 +85,18 @@ export class ProductsService {
 
     await this.productRepository.save(product);
 
+    // Invalida/Atualiza Cache
     await this.redis.del('products:all');
     await this.redis.set(`products:${id}`, JSON.stringify(product), 'EX', 3600);
 
+    // Kafka
     this.kafkaClient.emit('product_updated', JSON.stringify(product));
 
     return product;
   }
 
   async remove(id: string): Promise<void> {
-    const product = await this.findOne(id);
+    const product = await this.findOne(id); // Garante que existe
     await this.productRepository.remove(product);
 
     await this.redis.del('products:all');
