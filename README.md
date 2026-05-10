@@ -80,19 +80,14 @@ Caso o limite seja excedido, a API retorna:
    node scripts/create-db.js
    ```
 
-### ⚠️ Sincronização de Schema (Soft Delete + Unique Index)
+### ⚠️ Sincronização de Schema (Soft Delete)
 
-Este projeto usa:
-1. `@DeleteDateColumn()` do TypeORM para implementar **soft delete**
-2. `@Index()` com condição `WHERE "deletedAt" IS NULL` para **uniqueness de nome de produto ativos**
-
-#### Coluna `deletedAt` (Soft Delete)
-O campo `deletedAt` é gerenciado automaticamente:
+Este projeto usa `@DeleteDateColumn()` do TypeORM para implementar **soft delete**. O campo `deletedAt` é gerenciado automaticamente:
 
 - **Ambiente de Desenvolvimento:** O projeto usa `synchronize: true` (definido no `AppModule`). O TypeORM criará automaticamente a coluna `deletedAt` na tabela `product` ao iniciar a aplicação.
-- **Ambiente de Produção:** `synchronize: true` **NÃO DEVE** ser usado em produção. Para implantar em produção, você **DEVE** criar e executar uma migration TypeORM.
+- **Ambiente de Produção:** `synchronize: true` **NÃO DEVE** ser usado em produção. Para implantar em produção, você **DEVE** criar e executar uma migration TypeORM para adicionar a coluna `deletedAt` ao banco de dados existente.
 
-**Exemplo de migration para `deletedAt` (referência):**
+**Exemplo de migration (referência):**
 ```typescript
 import { MigrationInterface, QueryRunner, TableColumn } from 'typeorm';
 
@@ -114,54 +109,6 @@ export class AddDeletedAtToProduct1234567890123 implements MigrationInterface {
   }
 }
 ```
-
-#### Índice Único `idx_product_name_active` (Uniqueness de Nome)
-
-O índice único condicional garante que **apenas produtos não deletados tenham nomes únicos**. Produtos deletados (`deletedAt IS NOT NULL`) liberam o nome para reuso.
-
-- **Nome do índice:** `idx_product_name_active`
-- **Colunas:** `name`, `deletedAt`
-- **Condição:** `WHERE "deletedAt" IS NULL`
-- **Tipo:** `UNIQUE`
-
-**Exemplo de migration para o índice único (REQUERIDO em produção):**
-```typescript
-import { MigrationInterface, QueryRunner, TableIndex } from 'typeorm';
-
-export class AddUniqueIndexActiveProductName1234567890124 implements MigrationInterface {
-  private readonly INDEX_NAME = 'idx_product_name_active';
-
-  public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.createIndex(
-      'product',
-      new TableIndex({
-        name: this.INDEX_NAME,
-        columnNames: ['name', 'deletedAt'],
-        isUnique: true,
-        where: '"deletedAt" IS NULL',
-      }),
-    );
-  }
-
-  public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.dropIndex('product', this.INDEX_NAME);
-  }
-}
-```
-
-**SQL equivalente (para execução manual):**
-```sql
-CREATE UNIQUE INDEX idx_product_name_active 
-ON product (name, "deletedAt") 
-WHERE "deletedAt" IS NULL;
-```
-
-#### Resumo de Migrations Obrigatórias para Produção
-
-| Ordem | Migration | Descrição |
-|-------|-----------|-----------|
-| 1 | `AddDeletedAtToProduct` | Adiciona coluna `deletedAt` para soft delete |
-| 2 | `AddUniqueIndexActiveProductName` | Cria índice único condicional `idx_product_name_active` |
 
 ## ▶️ Execução
 

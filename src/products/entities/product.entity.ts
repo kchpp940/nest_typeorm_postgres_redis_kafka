@@ -4,15 +4,9 @@ import {
   PrimaryGeneratedColumn,
   CreateDateColumn,
   UpdateDateColumn,
-  DeleteDateColumn,
-  Index,
 } from 'typeorm';
 
 @Entity()
-@Index('idx_product_name_active', ['name', 'deletedAt'], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 export class Product {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -34,7 +28,4 @@ export class Product {
 
   @UpdateDateColumn()
   updatedAt: Date;
-
-  @DeleteDateColumn()
-  deletedAt: Date | null;
 }

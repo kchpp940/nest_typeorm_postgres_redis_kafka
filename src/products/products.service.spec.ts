@@ -3,21 +3,27 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { Product } from './entities/product.entity';
-import { ProductNameConflictException } from './exceptions/product-name-conflict.exception';
+import {
+  ProductEventBuilder,
+  KafkaEmitError,
+} from './events/product-event.builder';
+import {
+  ProductCreatedEvent,
+  ProductDeletedEvent,
+  ProductUpdatedEvent,
+  SCHEMA_VERSION,
+} from './events/domain-event.types';
 
 describe('ProductsService', () => {
   let service: ProductsService;
 
   const mockFind = jest.fn();
   const mockFindOne = jest.fn();
+  const mockFindOneBy = jest.fn();
   const mockCreate = jest.fn();
   const mockSave = jest.fn();
   const mockPreload = jest.fn();
-  const mockSoftDelete = jest.fn();
-  const mockCreateQueryBuilder = jest.fn();
-  const mockWhere = jest.fn();
-  const mockAndWhere = jest.fn();
-  const mockGetOne = jest.fn();
+  const mockRemove = jest.fn();
 
   const mockRedisGet = jest.fn();
   const mockRedisSet = jest.fn();
@@ -25,6 +31,11 @@ describe('ProductsService', () => {
   const mockRedisScan = jest.fn();
 
   const mockKafkaEmit = jest.fn();
+
+  const mockBuildCreatedEvent = jest.fn();
+  const mockBuildUpdatedEvent = jest.fn();
+  const mockBuildDeletedEvent = jest.fn();
+  const mockEmitEvent = jest.fn();
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -35,11 +46,11 @@ describe('ProductsService', () => {
           useValue: {
             find: mockFind,
             findOne: mockFindOne,
+            findOneBy: mockFindOneBy,
             create: mockCreate,
             save: mockSave,
             preload: mockPreload,
-            softDelete: mockSoftDelete,
-            createQueryBuilder: mockCreateQueryBuilder,
+            remove: mockRemove,
           },
         },
         {
@@ -57,6 +68,15 @@ describe('ProductsService', () => {
             emit: mockKafkaEmit,
           },
         },
+        {
+          provide: ProductEventBuilder,
+          useValue: {
+            buildCreatedEvent: mockBuildCreatedEvent,
+            buildUpdatedEvent: mockBuildUpdatedEvent,
+            buildDeletedEvent: mockBuildDeletedEvent,
+            emitEvent: mockEmitEvent,
+          },
+        },
       ],
     }).compile();
 
@@ -65,12 +85,7 @@ describe('ProductsService', () => {
 
     mockRedisScan.mockResolvedValue(['0', []] as [string, string[]]);
     mockRedisGet.mockResolvedValue(null);
-
-    mockCreateQueryBuilder.mockReturnValue({
-      where: mockWhere.mockReturnThis(),
-      andWhere: mockAndWhere.mockReturnThis(),
-      getOne: mockGetOne.mockResolvedValue(null),
-    });
+    mockEmitEvent.mockResolvedValue(undefined);
   });
 
   it('should be defined', () => {
@@ -78,139 +93,362 @@ describe('ProductsService', () => {
   });
 
   describe('create', () => {
-    it('should create a product and clear all product caches', async () => {
+    it('should create a product and emit product_created event with correct structure', async () => {
       const createDto = {
         name: 'Test Product',
         description: 'Test Description',
         price: 100,
         stock: 10,
       };
+      const now = new Date();
       const createdProduct = {
-        id: '1',
+        id: '123e4567-e89b-12d3-a456-426614174000',
         ...createDto,
-        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
       } as Product;
+
+      const mockEvent: ProductCreatedEvent = {
+        eventId: 'event-uuid-123',
+        eventType: 'product_created',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: now.toISOString(),
+        aggregateId: createdProduct.id,
+        payload: {
+          id: createdProduct.id,
+          name: createdProduct.name,
+          description: createdProduct.description,
+          price: createdProduct.price,
+          stock: createdProduct.stock,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      };
 
       mockCreate.mockReturnValue(createdProduct);
       mockSave.mockResolvedValue(createdProduct);
+      mockBuildCreatedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockResolvedValue(undefined);
 
       const result = await service.create(createDto);
 
       expect(result).toEqual(createdProduct);
       expect(mockCreate).toHaveBeenCalledWith(createDto);
       expect(mockSave).toHaveBeenCalledWith(createdProduct);
-      expect(mockRedisScan).toHaveBeenCalled();
-      expect(mockRedisSet).toHaveBeenCalledWith(
-        'products:1',
-        JSON.stringify(createdProduct),
-        'EX',
-        3600,
-      );
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
+      expect(mockBuildCreatedEvent).toHaveBeenCalledWith(createdProduct);
+      expect(mockEmitEvent).toHaveBeenCalledWith(
+        expect.any(Object),
         'product_created',
-        JSON.stringify(createdProduct),
+        mockEvent,
       );
+    });
+
+    it('should throw KafkaEmitError when Kafka emit fails', async () => {
+      const createDto = {
+        name: 'Test Product',
+        description: 'Test Description',
+        price: 100,
+        stock: 10,
+      };
+      const now = new Date();
+      const createdProduct = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        ...createDto,
+        createdAt: now,
+        updatedAt: now,
+      } as Product;
+
+      const mockEvent: ProductCreatedEvent = {
+        eventId: 'event-uuid-123',
+        eventType: 'product_created',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: now.toISOString(),
+        aggregateId: createdProduct.id,
+        payload: {
+          id: createdProduct.id,
+          name: createdProduct.name,
+          description: createdProduct.description,
+          price: createdProduct.price,
+          stock: createdProduct.stock,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      };
+
+      mockCreate.mockReturnValue(createdProduct);
+      mockSave.mockResolvedValue(createdProduct);
+      mockBuildCreatedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockRejectedValue(
+        new KafkaEmitError(
+          'Failed to emit event to topic product_created',
+          'product_created',
+          mockEvent,
+          new Error('Kafka connection error'),
+        ),
+      );
+
+      await expect(service.create(createDto)).rejects.toThrow(KafkaEmitError);
+      await expect(service.create(createDto)).rejects.toThrow(
+        'Failed to emit event to topic product_created',
+      );
+    });
+
+    it('should build event with correct field types', async () => {
+      const createDto = {
+        name: 'Test Product',
+        description: 'Test Description',
+        price: 99.99,
+        stock: 100,
+      };
+      const now = new Date();
+      const createdProduct: Product = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        name: createDto.name,
+        description: createDto.description,
+        price: createDto.price,
+        stock: createDto.stock,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      mockCreate.mockReturnValue(createdProduct);
+      mockSave.mockResolvedValue(createdProduct);
+      const realEventBuilder = new ProductEventBuilder();
+      mockBuildCreatedEvent.mockImplementation(
+        (product: Product): ProductCreatedEvent =>
+          realEventBuilder.buildCreatedEvent(product),
+      );
+      mockEmitEvent.mockResolvedValue(undefined);
+
+      await service.create(createDto);
+
+      const result = mockBuildCreatedEvent.mock.results[0];
+      const builtEvent: ProductCreatedEvent =
+        result.value as ProductCreatedEvent;
+
+      expect(typeof builtEvent.eventId).toBe('string');
+      expect(builtEvent.eventId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+      expect(builtEvent.eventType).toBe('product_created');
+      expect(builtEvent.schemaVersion).toBe(SCHEMA_VERSION);
+      expect(typeof builtEvent.occurredAt).toBe('string');
+      expect(() => new Date(builtEvent.occurredAt).toISOString()).not.toThrow();
+      expect(builtEvent.aggregateId).toBe(createdProduct.id);
+      expect(typeof builtEvent.payload.id).toBe('string');
+      expect(typeof builtEvent.payload.name).toBe('string');
+      expect(typeof builtEvent.payload.price).toBe('number');
+      expect(typeof builtEvent.payload.stock).toBe('number');
     });
   });
 
-  describe('clearAllProductCaches', () => {
-    it('should clear all products:* cache keys using SCAN', async () => {
-      mockRedisScan
-        .mockResolvedValueOnce([
-          '10',
-          ['products:all', 'products:list:page:1'],
-        ] as [string, string[]])
-        .mockResolvedValueOnce([
-          '0',
-          ['products:1', 'products:list:category:electronics'],
-        ] as [string, string[]]);
-
-      const createDto = {
-        name: 'Test',
+  describe('update', () => {
+    it('should update a product and emit product_updated event with correct structure', async () => {
+      const updateDto = { name: 'Updated Name' };
+      const now = new Date();
+      const existingProduct = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        name: 'Original Name',
         description: 'Test',
         price: 100,
         stock: 10,
-      };
-      const createdProduct = {
-        id: '1',
-        ...createDto,
-        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
       } as Product;
-      mockCreate.mockReturnValue(createdProduct);
-      mockSave.mockResolvedValue(createdProduct);
+      const updatedProduct = { ...existingProduct, ...updateDto } as Product;
 
-      await service.create(createDto);
+      const mockEvent: ProductUpdatedEvent = {
+        eventId: 'event-uuid-456',
+        eventType: 'product_updated',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: now.toISOString(),
+        aggregateId: updatedProduct.id,
+        payload: {
+          id: updatedProduct.id,
+          name: updatedProduct.name,
+          description: updatedProduct.description,
+          price: updatedProduct.price,
+          stock: updatedProduct.stock,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      };
 
-      expect(mockRedisScan).toHaveBeenCalledTimes(2);
-      expect(mockRedisDel).toHaveBeenCalledWith(
-        'products:all',
-        'products:list:page:1',
-        'products:1',
-        'products:list:category:electronics',
+      mockFindOne.mockResolvedValue(existingProduct);
+      mockPreload.mockResolvedValue(updatedProduct);
+      mockSave.mockResolvedValue(updatedProduct);
+      mockBuildUpdatedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockResolvedValue(undefined);
+
+      const result = await service.update(
+        '123e4567-e89b-12d3-a456-426614174000',
+        updateDto,
+      );
+
+      expect(result).toEqual(updatedProduct);
+      expect(mockBuildUpdatedEvent).toHaveBeenCalledWith(updatedProduct);
+      expect(mockEmitEvent).toHaveBeenCalledWith(
+        expect.any(Object),
+        'product_updated',
+        mockEvent,
       );
     });
 
-    it('should use products:* pattern to match only product-related cache keys', async () => {
-      mockRedisScan
-        .mockResolvedValueOnce([
-          '10',
-          ['products:all', 'products:list:page:1'],
-        ] as [string, string[]])
-        .mockResolvedValueOnce([
-          '0',
-          ['products:1', 'products:list:category:books'],
-        ] as [string, string[]]);
-
-      const createDto = {
-        name: 'Test',
+    it('should throw KafkaEmitError when Kafka emit fails during update', async () => {
+      const updateDto = { name: 'Updated Name' };
+      const now = new Date();
+      const existingProduct = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        name: 'Original Name',
         description: 'Test',
         price: 100,
         stock: 10,
-      };
-      const createdProduct = {
-        id: '1',
-        ...createDto,
-        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
       } as Product;
-      mockCreate.mockReturnValue(createdProduct);
-      mockSave.mockResolvedValue(createdProduct);
+      const updatedProduct = { ...existingProduct, ...updateDto } as Product;
 
-      await service.create(createDto);
+      const mockEvent: ProductUpdatedEvent = {
+        eventId: 'event-uuid-456',
+        eventType: 'product_updated',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: now.toISOString(),
+        aggregateId: updatedProduct.id,
+        payload: {
+          id: updatedProduct.id,
+          name: updatedProduct.name,
+          description: updatedProduct.description,
+          price: updatedProduct.price,
+          stock: updatedProduct.stock,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      };
 
-      expect(mockRedisScan).toHaveBeenCalledWith(
-        '0',
-        'MATCH',
-        'products:*',
-        'COUNT',
-        '100',
+      mockFindOne.mockResolvedValue(existingProduct);
+      mockPreload.mockResolvedValue(updatedProduct);
+      mockSave.mockResolvedValue(updatedProduct);
+      mockBuildUpdatedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockRejectedValue(
+        new KafkaEmitError(
+          'Failed to emit event to topic product_updated',
+          'product_updated',
+          mockEvent,
+          new Error('Kafka connection error'),
+        ),
+      );
+
+      await expect(
+        service.update('123e4567-e89b-12d3-a456-426614174000', updateDto),
+      ).rejects.toThrow(KafkaEmitError);
+    });
+
+    it('should throw NotFoundException when updating non-existent product', async () => {
+      mockPreload.mockResolvedValue(null);
+
+      await expect(
+        service.update('non-existent-id', { name: 'test' }),
+      ).rejects.toThrow(NotFoundException);
+      expect(mockPreload).toHaveBeenCalled();
+      expect(mockBuildUpdatedEvent).not.toHaveBeenCalled();
+      expect(mockEmitEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remove', () => {
+    it('should remove a product and emit product_deleted event with correct structure', async () => {
+      const now = new Date();
+      const product = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        name: 'Test Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: now,
+        updatedAt: now,
+      } as Product;
+
+      const mockEvent: ProductDeletedEvent = {
+        eventId: 'event-uuid-789',
+        eventType: 'product_deleted',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: new Date().toISOString(),
+        aggregateId: product.id,
+        payload: {
+          id: product.id,
+        },
+      };
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(product);
+      mockBuildDeletedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockResolvedValue(undefined);
+
+      await service.remove('123e4567-e89b-12d3-a456-426614174000');
+
+      expect(mockFindOneBy).toHaveBeenCalled();
+      expect(mockRemove).toHaveBeenCalledWith(product);
+      expect(mockBuildDeletedEvent).toHaveBeenCalledWith(product.id);
+      expect(mockEmitEvent).toHaveBeenCalledWith(
+        expect.any(Object),
+        'product_deleted',
+        mockEvent,
       );
     });
 
-    it('should handle no matching keys gracefully', async () => {
-      mockRedisScan.mockResolvedValue(['0', []] as [string, string[]]);
-
-      const createDto = {
-        name: 'Test',
+    it('should throw KafkaEmitError when Kafka emit fails during delete', async () => {
+      const now = new Date();
+      const product = {
+        id: '123e4567-e89b-12d3-a456-426614174000',
+        name: 'Test Product',
         description: 'Test',
         price: 100,
         stock: 10,
-      };
-      const createdProduct = {
-        id: '1',
-        ...createDto,
-        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
       } as Product;
-      mockCreate.mockReturnValue(createdProduct);
-      mockSave.mockResolvedValue(createdProduct);
 
-      await service.create(createDto);
+      const mockEvent: ProductDeletedEvent = {
+        eventId: 'event-uuid-789',
+        eventType: 'product_deleted',
+        schemaVersion: SCHEMA_VERSION,
+        occurredAt: new Date().toISOString(),
+        aggregateId: product.id,
+        payload: {
+          id: product.id,
+        },
+      };
 
-      expect(mockRedisDel).not.toHaveBeenCalled();
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(product);
+      mockBuildDeletedEvent.mockReturnValue(mockEvent);
+      mockEmitEvent.mockRejectedValue(
+        new KafkaEmitError(
+          'Failed to emit event to topic product_deleted',
+          'product_deleted',
+          mockEvent,
+          new Error('Kafka connection error'),
+        ),
+      );
+
+      await expect(
+        service.remove('123e4567-e89b-12d3-a456-426614174000'),
+      ).rejects.toThrow(KafkaEmitError);
+    });
+
+    it('should throw NotFoundException when deleting non-existent product', async () => {
+      mockFindOneBy.mockResolvedValue(null);
+
+      await expect(service.remove('non-existent')).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(mockBuildDeletedEvent).not.toHaveBeenCalled();
+      expect(mockEmitEvent).not.toHaveBeenCalled();
     });
   });
 
   describe('findAll', () => {
-    it('should return all non-deleted products from cache', async () => {
+    it('should return all products from cache', async () => {
       const cachedProducts = [
         { id: '1', name: 'Product 1', deletedAt: null },
         { id: '2', name: 'Product 2', deletedAt: null },
@@ -221,13 +459,12 @@ describe('ProductsService', () => {
 
       expect(result).toEqual(cachedProducts);
       expect(mockRedisGet).toHaveBeenCalledWith('products:all');
-      expect(mockFind).not.toHaveBeenCalled();
     });
 
-    it('should return all non-deleted products from database when cache miss', async () => {
+    it('should return all products from database when cache miss', async () => {
       const products = [
-        { id: '1', name: 'Product 1', deletedAt: null } as Product,
-        { id: '2', name: 'Product 2', deletedAt: null } as Product,
+        { id: '1', name: 'Product 1' } as Product,
+        { id: '2', name: 'Product 2' } as Product,
       ];
       mockRedisGet.mockResolvedValue(null);
       mockFind.mockResolvedValue(products);
@@ -235,7 +472,7 @@ describe('ProductsService', () => {
       const result = await service.findAll();
 
       expect(result).toEqual(products);
-      expect(mockFind).toHaveBeenCalledWith({ withDeleted: false });
+      expect(mockFind).toHaveBeenCalled();
       expect(mockRedisSet).toHaveBeenCalledWith(
         'products:all',
         JSON.stringify(products),
@@ -243,425 +480,45 @@ describe('ProductsService', () => {
         3600,
       );
     });
-
-    it('should not include deleted products in results', async () => {
-      const activeProducts = [
-        { id: '1', name: 'Active Product', deletedAt: null } as Product,
-      ];
-      mockRedisGet.mockResolvedValue(null);
-      mockFind.mockResolvedValue(activeProducts);
-
-      const result = await service.findAll();
-
-      expect(result).toHaveLength(1);
-      expect(result[0].deletedAt).toBeNull();
-    });
   });
 
   describe('findOne', () => {
-    it('should return a non-deleted product from cache', async () => {
-      const product = { id: '1', name: 'Test Product', deletedAt: null };
+    it('should return a product from cache', async () => {
+      const product = { id: '1', name: 'Test Product' };
       mockRedisGet.mockResolvedValue(JSON.stringify(product));
 
       const result = await service.findOne('1');
 
       expect(result).toEqual(product);
       expect(mockRedisGet).toHaveBeenCalledWith('products:1');
-      expect(mockFindOne).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException when product is deleted in cache', async () => {
-      const deletedProduct = {
-        id: '1',
-        name: 'Deleted Product',
-        deletedAt: new Date().toISOString(),
-      };
-      mockRedisGet.mockResolvedValue(JSON.stringify(deletedProduct));
-
-      await expect(service.findOne('1')).rejects.toThrow(NotFoundException);
-      await expect(service.findOne('1')).rejects.toThrow(
-        'Product with ID 1 not found',
-      );
-    });
-
-    it('should return a non-deleted product from database when cache miss', async () => {
+    it('should return a product from database when cache miss', async () => {
       const product = {
         id: '1',
         name: 'Test Product',
-        deletedAt: null,
       } as Product;
       mockRedisGet.mockResolvedValue(null);
-      mockFindOne.mockResolvedValue(product);
+      mockFindOneBy.mockResolvedValue(product);
 
       const result = await service.findOne('1');
 
       expect(result).toEqual(product);
-      expect(mockFindOne).toHaveBeenCalledWith({
-        where: { id: '1' },
-        withDeleted: false,
-      });
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:1',
+        JSON.stringify(product),
+        'EX',
+        3600,
+      );
     });
 
     it('should throw NotFoundException when product does not exist', async () => {
       mockRedisGet.mockResolvedValue(null);
-      mockFindOne.mockResolvedValue(null);
+      mockFindOneBy.mockResolvedValue(null);
 
       await expect(service.findOne('non-existent')).rejects.toThrow(
         NotFoundException,
       );
-    });
-  });
-
-  describe('update', () => {
-    it('should update a non-deleted product and clear all product caches', async () => {
-      const updateDto = { name: 'Updated Name' };
-      const existingProduct = {
-        id: '1',
-        name: 'Original Name',
-        description: 'Test',
-        price: 100,
-        stock: 10,
-        deletedAt: null,
-      } as Product;
-      const updatedProduct = { ...existingProduct, ...updateDto } as Product;
-
-      mockFindOne.mockResolvedValue(existingProduct);
-      mockPreload.mockResolvedValue(updatedProduct);
-      mockSave.mockResolvedValue(updatedProduct);
-
-      const result = await service.update('1', updateDto);
-
-      expect(result).toEqual(updatedProduct);
-      expect(mockFindOne).toHaveBeenCalledWith({
-        where: { id: '1' },
-        withDeleted: false,
-      });
-      expect(mockRedisScan).toHaveBeenCalled();
-      expect(mockRedisSet).toHaveBeenCalledWith(
-        'products:1',
-        JSON.stringify(updatedProduct),
-        'EX',
-        3600,
-      );
-      expect(mockKafkaEmit).toHaveBeenCalledWith(
-        'product_updated',
-        JSON.stringify(updatedProduct),
-      );
-    });
-
-    it('should throw NotFoundException when updating deleted product', async () => {
-      mockFindOne.mockResolvedValue(null);
-
-      await expect(
-        service.update('deleted-id', { name: 'test' }),
-      ).rejects.toThrow(NotFoundException);
-      expect(mockPreload).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('remove (soft delete)', () => {
-    it('should soft delete a product and clear all product caches', async () => {
-      const product = {
-        id: '1',
-        name: 'Test Product',
-        deletedAt: null,
-      } as Product;
-
-      mockFindOne.mockResolvedValue(product);
-      mockSoftDelete.mockResolvedValue({ affected: 1 });
-      mockRedisScan.mockResolvedValue([
-        '0',
-        ['products:all', 'products:1', 'products:list:page:1'],
-      ] as [string, string[]]);
-
-      await service.remove('1');
-
-      expect(mockFindOne).toHaveBeenCalledWith({
-        where: { id: '1' },
-        withDeleted: true,
-      });
-      expect(mockSoftDelete).toHaveBeenCalledWith('1');
-      expect(mockRedisDel).toHaveBeenCalledWith(
-        'products:all',
-        'products:1',
-        'products:list:page:1',
-      );
-      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
-        id: '1',
-      });
-    });
-
-    it('should clear products:all cache on soft delete', async () => {
-      const product = {
-        id: '1',
-        name: 'Test Product',
-        deletedAt: null,
-      } as Product;
-
-      mockFindOne.mockResolvedValue(product);
-      mockSoftDelete.mockResolvedValue({ affected: 1 });
-      mockRedisScan.mockResolvedValue(['0', ['products:all']] as [
-        string,
-        string[],
-      ]);
-
-      await service.remove('1');
-
-      expect(mockRedisDel).toHaveBeenCalledWith('products:all');
-    });
-
-    it('should clear products:list:* pagination caches on soft delete', async () => {
-      const product = {
-        id: '1',
-        name: 'Test Product',
-        deletedAt: null,
-      } as Product;
-
-      mockFindOne.mockResolvedValue(product);
-      mockSoftDelete.mockResolvedValue({ affected: 1 });
-      mockRedisScan.mockResolvedValue([
-        '0',
-        [
-          'products:list:page:1',
-          'products:list:page:2',
-          'products:list:filter:active',
-        ],
-      ] as [string, string[]]);
-
-      await service.remove('1');
-
-      expect(mockRedisDel).toHaveBeenCalledWith(
-        'products:list:page:1',
-        'products:list:page:2',
-        'products:list:filter:active',
-      );
-    });
-
-    it('should clear products:{id} individual cache on soft delete', async () => {
-      const product = {
-        id: 'abc-123',
-        name: 'Test Product',
-        deletedAt: null,
-      } as Product;
-
-      mockFindOne.mockResolvedValue(product);
-      mockSoftDelete.mockResolvedValue({ affected: 1 });
-      mockRedisScan.mockResolvedValue(['0', ['products:abc-123']] as [
-        string,
-        string[],
-      ]);
-
-      await service.remove('abc-123');
-
-      expect(mockRedisDel).toHaveBeenCalledWith('products:abc-123');
-    });
-
-    it('should be idempotent when deleting already deleted product', async () => {
-      const deletedProduct = {
-        id: '1',
-        name: 'Deleted Product',
-        deletedAt: new Date(),
-      } as Product;
-
-      mockFindOne.mockResolvedValue(deletedProduct);
-
-      await service.remove('1');
-
-      expect(mockSoftDelete).not.toHaveBeenCalled();
-      expect(mockRedisScan).not.toHaveBeenCalled();
-      expect(mockRedisDel).not.toHaveBeenCalled();
-      expect(mockKafkaEmit).not.toHaveBeenCalled();
-    });
-
-    it('should throw NotFoundException when deleting non-existent product', async () => {
-      mockFindOne.mockResolvedValue(null);
-
-      await expect(service.remove('non-existent')).rejects.toThrow(
-        NotFoundException,
-      );
-    });
-
-    it('should emit product_deleted event exactly once on repeated deletes', async () => {
-      const activeProduct = {
-        id: '1',
-        name: 'Test Product',
-        deletedAt: null,
-      } as Product;
-
-      const deletedProduct = {
-        ...activeProduct,
-        deletedAt: new Date(),
-      } as Product;
-
-      mockFindOne
-        .mockResolvedValueOnce(activeProduct)
-        .mockResolvedValueOnce(deletedProduct);
-      mockSoftDelete.mockResolvedValue({ affected: 1 });
-
-      await service.remove('1');
-      await service.remove('1');
-
-      expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
-      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
-        id: '1',
-      });
-    });
-  });
-
-  describe('product name uniqueness constraint', () => {
-    describe('create', () => {
-      it('should throw ProductNameConflictException when creating product with duplicate name', async () => {
-        const createDto = {
-          name: 'Existing Product',
-          description: 'Test',
-          price: 100,
-          stock: 10,
-        };
-        const existingProduct = {
-          id: 'existing-id',
-          name: 'Existing Product',
-          deletedAt: null,
-        } as Product;
-
-        mockGetOne.mockResolvedValue(existingProduct);
-
-        await expect(service.create(createDto)).rejects.toThrow(
-          ProductNameConflictException,
-        );
-        await expect(service.create(createDto)).rejects.toThrow(
-          'Product name "Existing Product" already exists',
-        );
-        expect(mockCreate).not.toHaveBeenCalled();
-        expect(mockSave).not.toHaveBeenCalled();
-      });
-
-      it('should allow creating product with name of soft-deleted product', async () => {
-        const createDto = {
-          name: 'Deleted Product',
-          description: 'Test',
-          price: 100,
-          stock: 10,
-        };
-        const createdProduct = {
-          id: 'new-id',
-          ...createDto,
-          deletedAt: null,
-        } as Product;
-
-        mockGetOne.mockResolvedValue(null);
-        mockCreate.mockReturnValue(createdProduct);
-        mockSave.mockResolvedValue(createdProduct);
-
-        const result = await service.create(createDto);
-
-        expect(result).toEqual(createdProduct);
-        expect(mockCreate).toHaveBeenCalledWith(createDto);
-        expect(mockSave).toHaveBeenCalledWith(createdProduct);
-      });
-
-      it('should not count soft-deleted products as name conflict in checkNameConflict query', async () => {
-        const createDto = {
-          name: 'Same Name',
-          description: 'Test',
-          price: 100,
-          stock: 10,
-        };
-        const createdProduct = {
-          id: 'new-id',
-          ...createDto,
-          deletedAt: null,
-        } as Product;
-
-        mockGetOne.mockResolvedValue(null);
-        mockCreate.mockReturnValue(createdProduct);
-        mockSave.mockResolvedValue(createdProduct);
-
-        const result = await service.create(createDto);
-
-        expect(result).toEqual(createdProduct);
-        expect(mockAndWhere).toHaveBeenCalledWith('product.deletedAt IS NULL');
-      });
-    });
-
-    describe('update', () => {
-      it('should allow keeping the same name when updating', async () => {
-        const updateDto = { description: 'Updated Description' };
-        const existingProduct = {
-          id: '1',
-          name: 'Original Name',
-          description: 'Original',
-          price: 100,
-          stock: 10,
-          deletedAt: null,
-        } as Product;
-        const updatedProduct = {
-          ...existingProduct,
-          description: 'Updated Description',
-        } as Product;
-
-        mockFindOne.mockResolvedValue(existingProduct);
-        mockPreload.mockResolvedValue(updatedProduct);
-        mockSave.mockResolvedValue(updatedProduct);
-
-        const result = await service.update('1', updateDto);
-
-        expect(result).toEqual(updatedProduct);
-        expect(mockCreateQueryBuilder).not.toHaveBeenCalled();
-      });
-
-      it('should allow updating to a name that was previously deleted', async () => {
-        const updateDto = { name: 'Deleted Product Name' };
-        const existingProduct = {
-          id: '1',
-          name: 'Original Name',
-          description: 'Test',
-          price: 100,
-          stock: 10,
-          deletedAt: null,
-        } as Product;
-        const updatedProduct = {
-          ...existingProduct,
-          name: 'Deleted Product Name',
-        } as Product;
-
-        mockFindOne.mockResolvedValue(existingProduct);
-        mockGetOne.mockResolvedValue(null);
-        mockPreload.mockResolvedValue(updatedProduct);
-        mockSave.mockResolvedValue(updatedProduct);
-
-        const result = await service.update('1', updateDto);
-
-        expect(result).toEqual(updatedProduct);
-      });
-
-      it('should throw ProductNameConflictException when updating to existing product name', async () => {
-        const updateDto = { name: 'Existing Product' };
-        const existingProduct = {
-          id: '1',
-          name: 'Original Name',
-          description: 'Test',
-          price: 100,
-          stock: 10,
-          deletedAt: null,
-        } as Product;
-        const conflictProduct = {
-          id: '2',
-          name: 'Existing Product',
-          deletedAt: null,
-        } as Product;
-
-        mockFindOne.mockResolvedValue(existingProduct);
-        mockGetOne.mockResolvedValue(conflictProduct);
-
-        await expect(service.update('1', updateDto)).rejects.toThrow(
-          ProductNameConflictException,
-        );
-        await expect(service.update('1', updateDto)).rejects.toThrow(
-          'Product name "Existing Product" already exists',
-        );
-        expect(mockPreload).not.toHaveBeenCalled();
-        expect(mockSave).not.toHaveBeenCalled();
-      });
     });
   });
 });

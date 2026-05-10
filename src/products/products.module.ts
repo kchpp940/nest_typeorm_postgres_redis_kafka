@@ -6,6 +6,7 @@ import { ProductsService } from './products.service';
 import { ProductsController } from './products.controller';
 import { ProductsConsumer } from './products.consumer';
 import { Product } from './entities/product.entity';
+import { ProductEventBuilder } from './events/product-event.builder';
 
 @Module({
   imports: [
@@ -32,6 +33,6 @@ import { Product } from './entities/product.entity';
     ]),
   ],
   controllers: [ProductsController, ProductsConsumer],
-  providers: [ProductsService],
+  providers: [ProductsService, ProductEventBuilder],
 })
 export class ProductsModule {}
