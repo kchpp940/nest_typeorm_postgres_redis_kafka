@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ProductsService } from './products.service';
+import { ProductCacheService } from './product-cache.service';
 import { ProductsController } from './products.controller';
 import { ProductsConsumer } from './products.consumer';
 import { Product } from './entities/product.entity';
@@ -32,6 +33,6 @@ import { Product } from './entities/product.entity';
     ]),
   ],
   controllers: [ProductsController, ProductsConsumer],
-  providers: [ProductsService],
+  providers: [ProductsService, ProductCacheService],
 })
 export class ProductsModule {}
