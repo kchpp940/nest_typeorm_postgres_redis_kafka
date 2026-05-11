@@ -129,8 +129,109 @@ A documentação interativa (Swagger) está disponível em:
 👉 **http://localhost:3000/api**
 
 ### Health Check (Monitoramento)
-Verifique o status de todos os serviços (Banco, Redis, Kafka) em:
-👉 **http://localhost:3000/health**
+
+A API possui endpoints de health check abrangentes para monitoramento da aplicação e suas dependências:
+
+| Endpoint | Descrição | Uso Ideal |
+|----------|-----------|-----------|
+| `GET /health` | Health check completo de todas as dependências | Monitoramento geral |
+| `GET /health/live` | Verifica se a aplicação está rodando | Kubernetes Liveness Probe |
+| `GET /health/ready` | Verifica se a aplicação está pronta para receber requisições | Kubernetes Readiness Probe |
+| `GET /health/detailed` | Relatório detalhado de todos os serviços (não falha em caso de erro) | Diagnóstico de problemas |
+
+**Exemplo de resposta saudável (`/health` ou `/health/ready`):**
+```json
+{
+  "status": "ok",
+  "info": {
+    "database": {
+      "status": "up"
+    },
+    "redis": {
+      "status": "up",
+      "latency": "2ms",
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    },
+    "kafka": {
+      "status": "up",
+      "brokers": ["localhost:9092"],
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    }
+  },
+  "error": {},
+  "details": {
+    "database": {
+      "status": "up"
+    },
+    "redis": {
+      "status": "up",
+      "latency": "2ms",
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    },
+    "kafka": {
+      "status": "up",
+      "brokers": ["localhost:9092"],
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    }
+  }
+}
+```
+
+**Exemplo de resposta com falha (`/health/detailed`):**
+```json
+{
+  "status": "down",
+  "service": "products-api",
+  "timestamp": "2026-05-11T10:00:00.000Z",
+  "uptime": 45.5,
+  "details": {
+    "database": {
+      "status": "up"
+    },
+    "redis": {
+      "status": "down",
+      "message": "Connection refused",
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    },
+    "kafka": {
+      "status": "up",
+      "brokers": ["localhost:9092"],
+      "timestamp": "2026-05-11T10:00:00.000Z"
+    }
+  }
+}
+```
+
+### Verificação de Saúde na Inicialização
+
+Ao iniciar a aplicação, o sistema automaticamente verifica a conectividade com todas as dependências críticas:
+
+```
+============================================
+🚀 Starting Products API...
+============================================
+📋 Environment: development
+📍 Port: 3000
+🗄️  Database: localhost:5432
+📦 Redis: localhost:6379
+📨 Kafka: localhost:9092
+✅ PostgreSQL connection verified successfully
+✅ Redis connection verified successfully
+✅ Kafka connection verified successfully
+=== All critical dependencies are healthy ===
+✅ All critical dependencies verified - Application ready
+============================================
+✅ Products API started successfully!
+============================================
+```
+
+**Se houver falhas na inicialização:**
+```
+❌ Redis connection failed: Connection refused
+=== STARTUP WARNING: Critical dependencies unhealthy: Redis ===
+⚠️  Products API started with warnings!
+⚠️  Some critical dependencies may be unhealthy
+```
 
 ## 🧪 Testes
 
