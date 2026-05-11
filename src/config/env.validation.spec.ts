@@ -24,6 +24,12 @@ describe('Config Validation', () => {
         expect(() => validate(config)).toThrow();
         expect(() => validate(config)).toThrow('DB_HOST');
         expect(() => validate(config)).toThrow('生产环境配置验证失败');
+        expect(() => validate(config)).toThrow(
+          '生产环境必须显式配置以下环境变量',
+        );
+        expect(() => validate(config)).toThrow(
+          'DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE',
+        );
       });
 
       it('should throw error when DB_HOST is empty string', () => {
@@ -47,6 +53,7 @@ describe('Config Validation', () => {
         expect(() => validate(config)).toThrow();
         expect(() => validate(config)).toThrow('REDIS_HOST');
         expect(() => validate(config)).toThrow('生产环境配置验证失败');
+        expect(() => validate(config)).toThrow('REDIS_HOST, REDIS_PORT');
       });
 
       it('should throw error when REDIS_HOST is empty string', () => {
@@ -83,6 +90,13 @@ describe('Config Validation', () => {
         expect(() => validate(config)).toThrow('DB_HOST');
         expect(() => validate(config)).toThrow('REDIS_HOST');
         expect(() => validate(config)).toThrow('KAFKA_BROKERS');
+        expect(() => validate(config)).toThrow('生产环境配置验证失败');
+        expect(() => validate(config)).toThrow(
+          '生产环境必须显式配置以下环境变量：\n' +
+            '- DB_HOST, DB_PORT, DB_USERNAME, DB_PASSWORD, DB_DATABASE\n' +
+            '- REDIS_HOST, REDIS_PORT\n' +
+            '- KAFKA_BROKERS',
+        );
       });
     });
 
