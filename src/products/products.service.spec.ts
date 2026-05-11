@@ -230,6 +230,7 @@ describe('ProductsService', () => {
       await service.remove('1');
 
       expect(mockFindOneBy).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRedisGet).not.toHaveBeenCalled();
       expect(mockRemove).toHaveBeenCalledWith(product);
       expect(mockRedisDel).toHaveBeenCalledWith('products:all');
       expect(mockRedisDel).toHaveBeenCalledWith('products:1');
@@ -244,6 +245,96 @@ describe('ProductsService', () => {
       await expect(service.remove('non-existent')).rejects.toThrow(
         NotFoundException,
       );
+      expect(mockRedisGet).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockRedisDel).not.toHaveBeenCalled();
+      expect(mockKafkaEmit).not.toHaveBeenCalled();
+    });
+
+    it('should NOT delete cached object when database entity does not exist', async () => {
+      const cachedProduct = {
+        id: '1',
+        name: 'Stale Cache Product',
+        description: 'This should not be deleted',
+        price: 100,
+        stock: 10,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      mockRedisGet.mockResolvedValue(JSON.stringify(cachedProduct));
+      mockFindOneBy.mockResolvedValue(null);
+
+      await expect(service.remove('1')).rejects.toThrow(NotFoundException);
+
+      expect(mockFindOneBy).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockRedisDel).not.toHaveBeenCalled();
+      expect(mockKafkaEmit).not.toHaveBeenCalled();
+    });
+
+    it('should clear both products:all and products:${id} caches on successful delete', async () => {
+      const product = {
+        id: 'test-uuid-123',
+        name: 'Test Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as Product;
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await service.remove('test-uuid-123');
+
+      expect(mockRedisDel).toHaveBeenCalledTimes(2);
+      expect(mockRedisDel).toHaveBeenCalledWith('products:all');
+      expect(mockRedisDel).toHaveBeenCalledWith('products:test-uuid-123');
+    });
+
+    it('should emit product_deleted event with correct id on successful delete', async () => {
+      const product = {
+        id: 'event-test-id',
+        name: 'Event Test Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as Product;
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await service.remove('event-test-id');
+
+      expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
+      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
+        id: 'event-test-id',
+      });
+    });
+
+    it('should verify entity exists in database before deletion', async () => {
+      const product = {
+        id: 'db-verify-id',
+        name: 'DB Verify Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as Product;
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await service.remove('db-verify-id');
+
+      expect(mockFindOneBy).toHaveBeenCalledTimes(1);
+      expect(mockRedisGet).not.toHaveBeenCalledWith('products:db-verify-id');
+      expect(mockRemove).toHaveBeenCalledWith(product);
     });
   });
 });

@@ -224,6 +224,9 @@ describe('ProductsController (Integration)', () => {
 
       await request(app.getHttpServer()).delete('/products/1').expect(200);
 
+      expect(mockFindOneBy).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRedisGet).not.toHaveBeenCalled();
+      expect(mockRemove).toHaveBeenCalledWith(product);
       expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
       expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
         id: '1',
@@ -239,6 +242,9 @@ describe('ProductsController (Integration)', () => {
 
       const body = response.body as { message: string };
       expect(body.message).toBe('Product with ID non-existent not found');
+      expect(mockRedisGet).not.toHaveBeenCalled();
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockRedisDel).not.toHaveBeenCalled();
       expect(mockKafkaEmit).not.toHaveBeenCalled();
     });
 
@@ -260,6 +266,81 @@ describe('ProductsController (Integration)', () => {
 
       expect(mockRedisDel).toHaveBeenCalledWith('products:all');
       expect(mockRedisDel).toHaveBeenCalledWith('products:1');
+    });
+
+    it('should NOT delete when cache exists but database entity does not', async () => {
+      const cachedProduct = {
+        id: 'stale-cache-id',
+        name: 'Stale Cache Product',
+        description: 'This should not be deleted',
+        price: 100,
+        stock: 10,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      mockRedisGet.mockResolvedValue(JSON.stringify(cachedProduct));
+      mockFindOneBy.mockResolvedValue(null);
+
+      const response = await request(app.getHttpServer())
+        .delete('/products/stale-cache-id')
+        .expect(404);
+
+      const body = response.body as { message: string };
+      expect(body.message).toBe('Product with ID stale-cache-id not found');
+      expect(mockFindOneBy).toHaveBeenCalledWith({ id: 'stale-cache-id' });
+      expect(mockRemove).not.toHaveBeenCalled();
+      expect(mockRedisDel).not.toHaveBeenCalled();
+      expect(mockKafkaEmit).not.toHaveBeenCalled();
+    });
+
+    it('should emit product_deleted event with correct id on successful delete', async () => {
+      const product: Product = {
+        id: 'http-event-test-id',
+        name: 'HTTP Event Test Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await request(app.getHttpServer())
+        .delete('/products/http-event-test-id')
+        .expect(200);
+
+      expect(mockKafkaEmit).toHaveBeenCalledTimes(1);
+      expect(mockKafkaEmit).toHaveBeenCalledWith('product_deleted', {
+        id: 'http-event-test-id',
+      });
+    });
+
+    it('should verify entity exists in database before deletion via HTTP', async () => {
+      const product: Product = {
+        id: 'http-db-verify-id',
+        name: 'HTTP DB Verify Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await request(app.getHttpServer())
+        .delete('/products/http-db-verify-id')
+        .expect(200);
+
+      expect(mockFindOneBy).toHaveBeenCalledTimes(1);
+      expect(mockRedisGet).not.toHaveBeenCalledWith(
+        'products:http-db-verify-id',
+      );
+      expect(mockRemove).toHaveBeenCalledWith(product);
     });
   });
 });

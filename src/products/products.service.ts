@@ -386,7 +386,10 @@ export class ProductsService {
   }
 
   async remove(id: string): Promise<void> {
-    const product = await this.findOne(id);
+    const product = await this.productRepository.findOneBy({ id });
+    if (!product) {
+      throw new NotFoundException(`Product with ID ${id} not found`);
+    }
 
     const dbStart = Date.now();
     try {
