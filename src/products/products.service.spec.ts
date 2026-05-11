@@ -146,10 +146,13 @@ describe('ProductsService', () => {
       expect(mockFindOneBy).not.toHaveBeenCalled();
     });
 
-    it('should return a product from database when cache miss', async () => {
+    it('should return a product from database when cache miss and write back to cache', async () => {
       const product = {
         id: '1',
         name: 'Test Product',
+        description: 'Test Description',
+        price: 100,
+        stock: 10,
         deletedAt: null,
       } as Product;
       mockRedisGet.mockResolvedValue(null);
@@ -158,7 +161,40 @@ describe('ProductsService', () => {
       const result = await service.findOne('1');
 
       expect(result).toEqual(product);
+      expect(mockRedisGet).toHaveBeenCalledWith('products:1');
       expect(mockFindOneBy).toHaveBeenCalledWith({ id: '1' });
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:1',
+        JSON.stringify(product),
+        'EX',
+        3600,
+      );
+    });
+
+    it('should use correct key format products:${id} for single product cache', async () => {
+      const product = {
+        id: 'uuid-123-abc',
+        name: 'UUID Product',
+        deletedAt: null,
+      } as Product;
+      mockRedisGet.mockResolvedValue(null);
+      mockFindOneBy.mockResolvedValue(product);
+
+      await service.findOne('uuid-123-abc');
+
+      expect(mockRedisGet).toHaveBeenCalledWith('products:uuid-123-abc');
+      expect(mockRedisSet).toHaveBeenCalledWith(
+        'products:uuid-123-abc',
+        JSON.stringify(product),
+        'EX',
+        3600,
+      );
+      expect(mockRedisSet).not.toHaveBeenCalledWith(
+        'products:all',
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
     });
 
     it('should throw NotFoundException when product does not exist', async () => {
@@ -335,6 +371,88 @@ describe('ProductsService', () => {
       expect(mockFindOneBy).toHaveBeenCalledTimes(1);
       expect(mockRedisGet).not.toHaveBeenCalledWith('products:db-verify-id');
       expect(mockRemove).toHaveBeenCalledWith(product);
+    });
+  });
+
+  describe('cache key strategy', () => {
+    it('should only use products:all and products:${id} keys across all CRUD operations', async () => {
+      const product = {
+        id: 'cache-key-test',
+        name: 'Cache Key Product',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        deletedAt: null,
+      } as Product;
+
+      mockRedisGet.mockResolvedValue(null);
+      mockFind.mockResolvedValue([product]);
+      mockFindOneBy.mockResolvedValue(product);
+      mockCreate.mockReturnValue(product);
+      mockSave.mockResolvedValue(product);
+      mockPreload.mockResolvedValue({ ...product, name: 'Updated' });
+      mockRemove.mockResolvedValue(undefined);
+
+      await service.findAll();
+      await service.findOne('cache-key-test');
+      await service.create({
+        name: 'New',
+        description: 'New',
+        price: 10,
+        stock: 1,
+      });
+      await service.update('cache-key-test', { name: 'Updated' });
+      await service.remove('cache-key-test');
+
+      const getKeys = (mockRedisGet.mock.calls as unknown[][]).map(
+        (call) => call[0] as string,
+      );
+      const setKeys = (mockRedisSet.mock.calls as unknown[][]).map(
+        (call) => call[0] as string,
+      );
+      const delKeys = (mockRedisDel.mock.calls as unknown[][]).map(
+        (call) => call[0] as string,
+      );
+      const allKeys: string[] = [...getKeys, ...setKeys, ...delKeys];
+
+      const validKeys = [
+        'products:all',
+        'products:cache-key-test',
+        'products:1',
+      ];
+      allKeys.forEach((key: string) => {
+        expect(validKeys).toContain(key);
+        expect(key).not.toContain('*');
+        expect(key).not.toMatch(/^products:\*$/);
+      });
+
+      expect(allKeys.some((k: string) => k.includes('*'))).toBe(false);
+    });
+
+    it('should invalidate using specific keys, not products:* pattern', async () => {
+      const product = {
+        id: 'invalidate-test',
+        name: 'Invalidate Test',
+        description: 'Test',
+        price: 100,
+        stock: 10,
+        deletedAt: null,
+      } as Product;
+
+      mockRedisGet.mockResolvedValue(null);
+      mockFindOneBy.mockResolvedValue(product);
+      mockRemove.mockResolvedValue(undefined);
+
+      await service.remove('invalidate-test');
+
+      const delCalls = mockRedisDel.mock.calls as unknown[][];
+      expect(delCalls).toHaveLength(2);
+      expect(delCalls[0][0]).toBe('products:all');
+      expect(delCalls[1][0]).toBe('products:invalidate-test');
+      expect(mockRedisDel).not.toHaveBeenCalledWith('products:*');
+      expect(mockRedisDel).not.toHaveBeenCalledWith(
+        expect.stringContaining('*'),
+      );
     });
   });
 });
